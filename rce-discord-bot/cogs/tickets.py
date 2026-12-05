@@ -30,7 +30,7 @@ from permcheck import explain_forbidden
 from rce import items as itemlist
 from support.deepseek import PLATFORM_KEYS_URL, PLATFORM_USAGE_URL, DeepSeekClient, DeepSeekError
 from support.giveaway_wins import GiveawayWin, match_kit, parse_win, prize_duration_minutes
-from support import learning, pricing
+from support import learning, pricing, vision
 from support.prompt import build_messages, build_system_prompt, parse_answer
 from support.rag import SEARCH_TOOL, KnowledgeIndex
 from utils import admin_only, format_duration, is_admin, safe_md, strip_rich_text
@@ -68,6 +68,7 @@ def is_yes(text: str) -> bool:
     if not words or len(words) > 6 or "?" in text:
         return False
     return words[0] in _YES and not any(w in _NO for w in words)
+MAX_IMAGES = 4                # newest pictures of a ticket the AI sees (TICKET_AI_IMAGES)
 MAX_TOOL_ROUNDS = 5           # AI tool calls per reply (look up kits, claim, …)
 GIVEAWAY_SCAN_LIMIT = 500     # winner messages read from the giveaway channel
 GIVEAWAY_CACHE_SECONDS = 60
@@ -362,6 +363,8 @@ class Tickets(commands.Cog):
         self._locks: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._last_ping: dict[int, float] = {}
         self._knowledge_cache: tuple[float, str] | None = None
+        self._images = vision.ImageCache()
+        self._no_vision: tuple[str, str] | None = None   # (model, URL) that refused pictures – text only there
         self._last_owner_msg: dict[int, float] = {}   # channel -> monotonic time of the player's last message
         self._resolve_asked: dict[int, int] = {}      # channel -> message id of the open "resolved?" question
         self._staff_ok: dict[int, tuple[float, str]] = {}   # channel -> (until, staff name) after /aiconfirm
@@ -731,7 +734,9 @@ class Tickets(commands.Cog):
                     except discord.HTTPException:
                         pass
 
-    async def _history(self, channel: discord.TextChannel, ticket) -> list[tuple[str, str]]:
+    async def _history(self, channel: discord.TextChannel, ticket,
+                       images: list | None = None) -> list[tuple[str, str]]:
+        """The conversation for the AI. images: if given, gets (number, attachment) of every picture in it."""
         owner_name = "User"
         messages: list[discord.Message] = [m async for m in channel.history(limit=HISTORY_LIMIT)]
         history: list[tuple[str, str]] = []
@@ -753,8 +758,12 @@ class Tickets(commands.Cog):
             if m.author.bot:
                 continue
             text = m.content.strip()
-            if m.attachments:
-                text += " " + " ".join(f"[Attachment: {a.filename}]" for a in m.attachments)
+            for a in m.attachments:
+                if images is not None and vision.is_image(a.filename, a.content_type):
+                    images.append((len(images) + 1, a))
+                    text += f" [Image {len(images)}: {a.filename}]"
+                else:
+                    text += f" [Attachment: {a.filename}]"
             if not text.strip():
                 continue
             staff = m.author.id != ticket["user_id"] and self.is_staff(m.author)
@@ -777,7 +786,8 @@ class Tickets(commands.Cog):
             return
 
         tools = self._ai_tools()
-        history = await self._history(channel, ticket)
+        found: list = []
+        history = await self._history(channel, ticket, found if self._vision_on() else None)
         knowledge, kb_info = self.knowledge_for(self._query_of(history))
         kit_tools = bool(tools)
         if kb_info["mode"] == "rag":
@@ -790,18 +800,32 @@ class Tickets(commands.Cog):
                 purchase_tools=any(t in PURCHASE_TOOLS for t in tools),
                 protection_tools=any(t in PROTECTION_TOOLS for t in tools), keep_open=bool(ticket["keep_open"]))
         messages = build_messages(system, history)
+
+        async def ask(msgs: list[dict]) -> str:
+            raw = None
+            if tools:
+                try:
+                    raw = await self._chat_with_tools(list(msgs), ticket, channel, tools)
+                except DeepSeekError as exc:
+                    if "HTTP 400" not in str(exc) and "HTTP 422" not in str(exc):
+                        raise
+                    log.warning("DeepSeek rejected the kit tools (%s) – answering without them.", exc)
+            return raw if raw is not None else await self.ai.chat_json(msgs)
+
         try:
             async with channel.typing():
-                raw = None
-                if tools:
-                    try:
-                        raw = await self._chat_with_tools(list(messages), ticket, channel, tools)
-                    except DeepSeekError as exc:
-                        if "HTTP 400" not in str(exc) and "HTTP 422" not in str(exc):
-                            raise
-                        log.warning("DeepSeek rejected the kit tools (%s) – answering without them.", exc)
-                if raw is None:
-                    raw = await self.ai.chat_json(messages)
+                pictures = await self._pictures(found)
+                try:
+                    raw = await ask(vision.attach(messages, pictures))
+                except DeepSeekError as exc:
+                    if not pictures or ("HTTP 400" not in str(exc) and "HTTP 422" not in str(exc)):
+                        raise
+                    # this model/API doesn't take pictures: answer from the text, and don't try again until
+                    # the model or the API URL changes
+                    self._no_vision = (self.ai.model, self.ai.base_url)
+                    log.warning("The AI model %s refused pictures (%s) – ticket answers use the text only.",
+                                self.ai.model, exc)
+                    raw = await ask(messages)
         except DeepSeekError as exc:
             log.warning("DeepSeek error in ticket #%s: %s", ticket["id"], exc)
             if not ticket["escalated"]:
@@ -925,6 +949,28 @@ class Tickets(commands.Cog):
             except discord.HTTPException:
                 return None
         return member
+
+    def _vision_on(self) -> bool:
+        return (bool(getattr(self.bot.config, "ticket_ai_images", True))
+                and self._no_vision != (self.ai.model, self.ai.base_url))
+
+    async def _pictures(self, found: list) -> list[tuple[str, str]]:
+        """The newest MAX_IMAGES pictures of the ticket as (label, data URL) – downloaded once, then cached."""
+        out = []
+        for number, a in found[-MAX_IMAGES:]:
+            known, url = self._images.get(a.id)
+            if not known:
+                url = None
+                if (a.size or 0) <= vision.MAX_DOWNLOAD:
+                    try:
+                        url = await asyncio.to_thread(vision.prepare, await a.read())
+                    except (discord.HTTPException, OSError) as exc:
+                        log.warning("Ticket picture %s couldn't be downloaded: %s", a.filename, exc)
+                        continue                                   # try again with the next answer
+                self._images.put(a.id, url)
+            if url:
+                out.append((f"Image {number} ({a.filename}):", url))
+        return out
 
     async def _chat_with_tools(self, messages: list[dict], ticket, channel: discord.TextChannel | None,
                                tools: list[dict] | None = None, runner=None) -> str:
