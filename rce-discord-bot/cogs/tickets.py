@@ -792,6 +792,9 @@ class Tickets(commands.Cog):
         kit_tools = bool(tools)
         if kb_info["mode"] == "rag":
             tools = tools + [SEARCH_TOOL]
+        orders = self.bot.get_cog("TicketOrders")                  # the admins' orders (cogs/ticket_orders.py)
+        if orders is not None:
+            tools = tools + orders.ticket_tools()
         system = build_system_prompt(server_name=self._server_name(), topic=ticket["topic"],
                                      ingame_name=ticket["ingame_name"], status=self._status_text(),
                                      knowledge=knowledge, kit_tools=kit_tools,
@@ -799,6 +802,8 @@ class Tickets(commands.Cog):
                                      giveaway_tools=any(t in GIVEAWAY_TOOLS for t in tools),
                 purchase_tools=any(t in PURCHASE_TOOLS for t in tools),
                 protection_tools=any(t in PROTECTION_TOOLS for t in tools), keep_open=bool(ticket["keep_open"]))
+        if orders is not None:
+            system += orders.prompt_section()
         messages = build_messages(system, history)
 
         async def ask(msgs: list[dict]) -> str:
@@ -1007,6 +1012,13 @@ class Tickets(commands.Cog):
             args = {}
         if name == "search_knowledge_base":
             return self._search_tool(args)
+        if name in ("check_store_credit_offers", "give_store_credit"):
+            orders = self.bot.get_cog("TicketOrders")
+            if orders is None:
+                return {"error": "Store credit offers aren't available."}
+            if name == "check_store_credit_offers":
+                return await orders.check_offers(int(ticket["user_id"]))
+            return await orders.give(args.get("offer_id"), ticket, channel)
         custom = self.bot.get_cog("CustomKits")
         member = await self._ticket_member(channel, ticket)
         if custom is None or member is None:

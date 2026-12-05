@@ -609,6 +609,9 @@ class WebInterface:
         r.add_post("/api/linked-players/sync-nicknames", self.sync_nicknames)
         r.add_delete("/api/linked-players/{user_id:\\d+}", self.unlink_player)
         r.add_get("/api/link-log", self.link_log)
+        r.add_get("/api/ticket-orders", self.ticket_orders)
+        r.add_put("/api/ticket-orders/{order_id:\\d+}", self.ticket_order_toggle)
+        r.add_delete("/api/ticket-orders/{order_id:\\d+}", self.ticket_order_delete)
         r.add_post("/api/custom-kits/{name}/items", self.add_custom_item)
         r.add_delete("/api/custom-kits/{name}/items/{item_id:\\d+}", self.remove_custom_item)
         r.add_post("/api/autokits", self.create_autokit)
@@ -954,6 +957,14 @@ class WebInterface:
             row = self.bot.db.player(str(data.get("player") or "")[:64])
             return web.json_response({"stats": {k: row[k] for k in ("kills", "deaths", "playtime_seconds",
                                                                     "first_seen", "last_seen")} if row else None})
+        if action == "purchases":                    # the ticket AI's store credit offers (support/purchases.py)
+            from support.purchases import local_purchases
+            try:
+                uid = int(data["user_id"]) if data.get("user_id") not in (None, "") else None
+            except (TypeError, ValueError):
+                raise web.HTTPBadRequest() from None
+            return web.json_response({"purchases": local_purchases(
+                self.bot.db, servers.server_id(), user_id=uid, player=str(data.get("player") or "")[:64] or None)})
         if action in ("kits", "kitinfo"):            # its in-game kits, for the main server's web store
             from rce import kits as kitparse
             from rce.rcon_client import RconError
@@ -3897,6 +3908,35 @@ autocomplete=new-password></label><button>Save and sign in</button></form>""")
             {"at": r["at"], "action": r["action"], "user_id": str(r["user_id"]), "player": r["player"],
              "user": str(self.bot.get_user(r["user_id"]) or r["user_name"] or r["user_id"]),
              "by": r["by"] or "", "via": r["via"] or ""} for r in rows]})
+
+    # ------------------------------------------------------------ Ticket AI orders (cogs/ticket_orders.py)
+
+    async def ticket_orders(self, request: web.Request) -> web.Response:
+        cog = self.bot.get_cog("TicketOrders")
+        if cog is None:
+            raise ApiError("The ticket AI management chat isn't loaded.", 503)
+        orders = []
+        for row in self.bot.db.ticket_orders():
+            o = cog.order_dict(row)
+            o["recipients"] = [{"user_id": str(r["user_id"]), "user": str(self.bot.get_user(r["user_id"]) or r["user_id"]),
+                                "at": r["at"], "ticket": r["ticket_id"]} for r in self.bot.db.ticket_order_rewards(row["id"], 20)]
+            orders.append(o)
+        return web.json_response({"orders": orders, "chat": bool(self.bot.config.ticket_ai_orders_channel_ids)})
+
+    async def ticket_order_toggle(self, request: web.Request) -> web.Response:
+        oid = int(request.match_info["order_id"])
+        enabled = bool((await self._json(request)).get("enabled"))
+        if not self.bot.db.set_ticket_order_enabled(oid, enabled):
+            raise ApiError("No such order.", 404)
+        self._audit(f"ticket AI order #{oid} {'resumed' if enabled else 'paused'}")
+        return web.json_response({"ok": True})
+
+    async def ticket_order_delete(self, request: web.Request) -> web.Response:
+        oid = int(request.match_info["order_id"])
+        if not self.bot.db.delete_ticket_order(oid):
+            raise ApiError("No such order.", 404)
+        self._audit(f"ticket AI order #{oid} deleted (gift cards it gave stay valid)")
+        return web.json_response({"ok": True})
 
     async def unlink_player(self, request: web.Request) -> web.Response:
         uid = int(request.match_info["user_id"])
