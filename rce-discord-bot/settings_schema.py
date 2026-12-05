@@ -196,6 +196,11 @@ FIELDS: list[Field] = [
           help="The AI (DeepSeek, needs the API key) chats with members in these channels – answers questions, "
                "talks with the community. It only talks: it never gives anything or pings anyone. Messages there "
                "are sent to DeepSeek. Empty = off."),
+    Field("AI_STAFF_MENTIONS", "Staff can @mention the AI anywhere", "community", "bool",
+          help="On (default): when staff (support roles or admins) @mention the bot in ANY channel, the AI answers. "
+               "Admins get the management AI there (it can do things – risky ones still need their ✅ click), "
+               "other staff the chat AI (talk only). In a ticket the ticket AI answers, even after staff took "
+               "over. Players' mentions are only answered in the AI chat channels."),
     Field("AI_CHAT_MODE", "AI chat: when to answer", "community", choices=("mentions", "all"),
           help="mentions (default) = when someone @mentions the bot or replies to it. all = every message in the "
                "channel (use a cooldown below)."),

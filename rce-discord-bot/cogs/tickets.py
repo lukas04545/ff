@@ -689,6 +689,11 @@ class Tickets(commands.Cog):
         if ticket is None:
             return
         if message.author.id != ticket["user_id"] and self.is_staff(message.author):
+            if self.staff_tagged_me(message) and self.ai.enabled:
+                # staff @mentioned the AI: it answers now – even after staff took over (no takeover for this)
+                self._generation[message.channel.id] += 1
+                asyncio.create_task(self._staff_asked(message.channel))
+                return
             if not ticket["staff_joined"]:
                 self.bot.db.update_ticket(ticket["id"], staff_joined=1)
                 self._generation[message.channel.id] += 1  # discard pending AI reply
@@ -708,6 +713,25 @@ class Tickets(commands.Cog):
                     return
         if ticket["ai_enabled"] and not ticket["staff_joined"] and self.ai.enabled:
             self._schedule_ai(message.channel)
+
+    def staff_tagged_me(self, message: discord.Message) -> bool:
+        """A message that @mentions the bot itself (AI_STAFF_MENTIONS on) – the caller checks it's from staff."""
+        me = self.bot.user
+        return bool(me is not None and getattr(self.bot.config, "ai_staff_mentions", True)
+                    and any(u.id == me.id for u in getattr(message, "mentions", None) or []))
+
+    async def _staff_asked(self, channel: discord.TextChannel) -> None:
+        async with self._locks[channel.id]:
+            try:
+                await self._ai_reply(channel, staff_asked=True)
+            except discord.HTTPException as exc:
+                log.warning("AI reply (asked by staff) in %s failed: %s", channel.id, exc)
+            except Exception:
+                log.exception("AI reply (asked by staff) in %s crashed", channel.id)
+                try:
+                    await channel.send("⚠️ The AI assistant ran into an error.")
+                except discord.HTTPException:
+                    pass
 
     def _schedule_ai(self, channel: discord.TextChannel, delay: float | None = None) -> None:
         self._generation[channel.id] += 1
@@ -758,6 +782,8 @@ class Tickets(commands.Cog):
             if m.author.bot:
                 continue
             text = m.content.strip()
+            if self.bot.user is not None:
+                text = re.sub(rf"<@!?{self.bot.user.id}>", "@AI", text)
             for a in m.attachments:
                 if images is not None and vision.is_image(a.filename, a.content_type):
                     images.append((len(images) + 1, a))
@@ -773,11 +799,13 @@ class Tickets(commands.Cog):
         history.insert(0, ("user", f"{owner_name} (ticket description): {ticket['topic']}"))
         return history
 
-    async def _ai_reply(self, channel: discord.TextChannel) -> None:
+    async def _ai_reply(self, channel: discord.TextChannel, *, staff_asked: bool = False) -> None:
+        """staff_asked: a staff member @mentioned the AI – it answers even if paused or taken over, and leaves
+        calling staff, closing and the "resolved?" question to them."""
         ticket = self.bot.db.ticket_by_channel(channel.id)
-        if ticket is None or not ticket["ai_enabled"] or ticket["staff_joined"]:
+        if ticket is None or not staff_asked and (not ticket["ai_enabled"] or ticket["staff_joined"]):
             return
-        if ticket["ai_replies"] >= self.bot.config.ticket_ai_max_replies:
+        if not staff_asked and ticket["ai_replies"] >= self.bot.config.ticket_ai_max_replies:
             self.bot.db.update_ticket(ticket["id"], ai_enabled=0)      # say it once instead of going silent
             await channel.send(f"🤖 The AI assistant has reached its limit of "
                                f"{self.bot.config.ticket_ai_max_replies} replies in this ticket – the team will "
@@ -841,7 +869,16 @@ class Tickets(commands.Cog):
         answer = parse_answer(raw)
         # Check again after waiting: has staff taken over in the meantime?
         ticket = self.bot.db.ticket_by_channel(channel.id)
-        if ticket is None or ticket["staff_joined"] or not ticket["ai_enabled"]:
+        if ticket is None or not staff_asked and (ticket["staff_joined"] or not ticket["ai_enabled"]):
+            return
+        if staff_asked:
+            if answer.reply:
+                await channel.send(AI_PREFIX + answer.reply, allowed_mentions=discord.AllowedMentions.none())
+            elif answer.escalate:
+                await channel.send(AI_PREFIX + "I can't help with this one – it needs the team.",
+                                   allowed_mentions=discord.AllowedMentions.none())
+            if answer.keep_open:
+                await self._keep_open(channel, ticket)
             return
         if answer.reply:
             await channel.send(AI_PREFIX + answer.reply, allowed_mentions=discord.AllowedMentions.none())
