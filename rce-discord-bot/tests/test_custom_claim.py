@@ -333,10 +333,68 @@ def test_admin_link_web_endpoint(cog):
             assert r.status == 200 and cog.bot.db.linked_player(999) == "Somebody"
             r = await c.post("/api/linked-players", json={"member": "nobody-here", "player": "Y"}, headers=H)
             assert r.status == 400 and "No Discord member" in (await r.json())["error"]
+            # the link log: the move shows who did it from where; searchable; the current list says how
+            r = await c.delete("/api/linked-players/999", headers=H)
+            log = (await (await c.get("/api/link-log", headers=H)).json())["log"]
+            assert [e["action"] for e in log] == ["unlinked", "moved", "unlinked", "linked"]
+            assert all(e["by"] == "owner" and e["player"] == "Somebody" for e in log)
+            assert log[0]["via"] == "control panel" and log[2]["via"] == "moved to Discord user 999"
+            assert log[0]["user_id"] == "999" and log[3]["user_id"] == "123456"
+            found = (await (await c.get("/api/link-log?q=somebo", headers=H)).json())["log"]
+            assert len(found) == 4 and (await (await c.get("/api/link-log?q=nope%25", headers=H)).json())["log"] == []
+            await c.post("/api/linked-players", json={"member": "555", "player": "Other"}, headers=H)
+            linked = (await (await c.get("/api/kits", headers=H)).json())["linked"]
+            assert [(x["player"], x["by"], x["via"]) for x in linked] == [("Other", "owner", "control panel")]
+            c.session.cookie_jar.clear()
+            assert (await c.get("/api/link-log", headers=H)).status == 401
         finally:
             await c.close()
             await cog.bot.rcon.close()
     asyncio.run(main())
+
+
+def test_link_log_records_who_and_how(cog):
+    """Every way of linking leaves a log line – and /linklog shows links and history to admins."""
+    from cogs.custom_kits import LinkConfirmView
+    db = cog.bot.db
+    cog.bot.online_players = {"GamerTag42": {}}
+    member = FakeInteraction(7, [55])
+    asyncio.run(cog.link.callback(cog, member, "GamerTag42"))
+    db.link_player(7, "GamerTag42", by="self", via="/link")                  # no change: no second line
+    e = db.link_log()
+    assert len(e) == 1 and (e[0]["action"], e[0]["by"], e[0]["via"], e[0]["player"]) == \
+        ("linked", "self", "/link", "GamerTag42")
+    cog.bot.online_players = {}
+    asyncio.run(cog.link.callback(cog, FakeInteraction(8, []), "AwayGuy"))   # unknown name: asks, nothing logged yet
+    assert len(db.link_log()) == 1
+    db._db.execute("INSERT INTO players (name) VALUES ('Seen_Before')")
+    db._db.commit()
+    asyncio.run(cog.link.callback(cog, FakeInteraction(9, []), "seen_before"))
+    assert db.link_log()[0]["via"] == "/link (offline)" and db.link_log(user_id=9)[0]["player"] == "Seen_Before"
+    name, previous = cog.admin_link(10, "GamerTag42", force=True, by="Admin#1", via="/customkit link-player")
+    assert previous == 7 and [x["action"] for x in db.link_log(limit=2)] == ["moved", "unlinked"]
+    assert db.link_log(limit=1)[0]["by"] == "Admin#1" and db.link_log(user_id=7)[0]["action"] == "unlinked"
+    assert [x["user_id"] for x in db.link_log(player="gamertag42")] == [10, 7, 7]
+    assert LinkConfirmView is not None
+
+    # /linklog for admins: the whole picture, one member, one player
+    admin = FakeInteraction(1, [1])
+
+    async def lookup(*a, **kw):
+        return None
+    out = []
+
+    async def send(content=None, **kw):
+        out.append(content)
+    admin.response.send_message = send
+    admin.guild = None
+    asyncio.run(cog.linklog.callback(cog, admin, None, None))
+    assert "**2** Discord accounts are linked" in out[-1] and "↪️" in out[-1] and "by Admin#1" in out[-1]
+    who = SimpleNamespace(id=7, mention="<@7>")
+    asyncio.run(cog.linklog.callback(cog, admin, who, None))
+    assert "<@7> isn't linked" in out[-1] and "🔓" in out[-1] and "by themselves (/link)" in out[-1]
+    asyncio.run(cog.linklog.callback(cog, admin, None, "GamerTag42"))
+    assert "is linked to <@10>" in out[-1]
 
 
 def test_switched_off_kit_is_kept_but_not_claimable(cog):

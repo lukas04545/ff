@@ -122,7 +122,7 @@ def test_custom_kits_autokits_knowledge(bot):
         bot.db.link_player(42, "GamerTag42")
         linked = (await (await c.get("/api/kits")).json())["linked"]
         assert linked == [{"user_id": "42", "player": "GamerTag42", "linked_at": linked[0]["linked_at"],
-                           "user": "42"}]
+                           "user": "42", "by": "", "via": "", "at": linked[0]["at"]}]
         assert (await c.delete("/api/linked-players/42", headers=H)).status == 200
         assert (await c.delete("/api/linked-players/42", headers=H)).status == 404
         assert (await c.delete("/api/custom-kits/Event", headers=H)).status == 200
