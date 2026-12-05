@@ -812,12 +812,30 @@ class WebShop(commands.Cog):
             name, n = f"{base} {n}", n + 1
         return name
 
+    def _award_tickets(self, order) -> int:
+        """Raffle tickets for the real money (PayPal) part of a paid order – once per order (plugins/raffles.py)."""
+        per = float(getattr(self.bot.config, "ticket_amount", 0) or 0)
+        real = float(order["paypal_amount"] or 0) if order["capture_id"] else 0.0
+        if per <= 0 or real <= 0 or order["admin_key"] or order["parent_id"] or not order["user_id"]:
+            return 0
+        try:
+            new = self.bot.db.award_ticket_spend(int(order["user_id"]), real, per, order_id=order["id"],
+                                                 reason=f"web store order #{order['id']}")
+        except Exception as exc:                 # never stops the delivery
+            log.warning("Raffle tickets for order #%s: %s", order["id"], exc)
+            return 0
+        if new:
+            self.bot.audit(f"🎟️ <@{order['user_id']}> got {new} raffle ticket{'s' if new != 1 else ''} for store "
+                           f"order #{order['id']}")
+        return new
+
     async def fulfil(self, order_id: int) -> bool:
         """Delivers a paid order (once). False = failed – staff can retry it in the web interface."""
         db = self.bot.db
         order = db.store_order(order_id)
         if order is None or order["status"] != "paid":
             return False
+        self._award_tickets(order)
         pay = (f"PayPal {order['capture_id']}" if order["capture_id"] else "") + \
               (f" gift card {order['gift_code'][:4]}…" if order["gift_code"] else "") + \
               (" FREE with the admin key" if order["admin_key"] else "")
