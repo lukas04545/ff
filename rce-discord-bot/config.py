@@ -176,6 +176,7 @@ class Config:
     ai_mod_guard: bool                   # the AI acts as a prison guard: it replies to members in the prison channel
     ai_mod_guard_instructions: str       # owner's own rules for the prison guard persona
     ai_chat_channel_ids: frozenset[int]  # channels where the AI chats with members (empty = off)
+    ai_staff_mentions: bool              # staff @mention the AI in any channel -> it answers
     ai_chat_mode: str                    # mentions / all
     ai_chat_cooldown: int                # seconds per member between AI answers
     ai_chat_name: str                    # name the AI uses (empty = the bot's name)
@@ -445,6 +446,7 @@ def load_config(env_file: str | os.PathLike = ".env") -> Config:
         ai_mod_guard_instructions=_get("AI_MOD_GUARD_INSTRUCTIONS")[:3000],
         ai_chat_channel_ids=_id_set("AI_CHAT_CHANNEL_IDS"),
         ai_chat_mode="all" if _get("AI_CHAT_MODE").lower() == "all" else "mentions",
+        ai_staff_mentions=_bool("AI_STAFF_MENTIONS", True),
         ai_chat_cooldown=max(0, min(_int("AI_CHAT_COOLDOWN", 10), 3600)),
         ai_chat_name=_get("AI_CHAT_NAME")[:40],
         ai_chat_instructions=_get("AI_CHAT_INSTRUCTIONS")[:4000],

@@ -22,6 +22,7 @@ import discord
 from discord.ext import commands
 
 from support.deepseek import DeepSeekError
+from utils import is_admin
 
 if TYPE_CHECKING:
     from bot import RceBot
@@ -176,10 +177,55 @@ class AIChat(commands.Cog):
             return "", ""
         return tickets.knowledge_for(query, tool=False)[0], tickets._status_text()
 
+    # ------------------------------------------------------------ Staff @mention the AI in any channel
+
+    def _handled_elsewhere(self, channel_id: int) -> bool:
+        """Channels where another AI already answers (tickets, management AI, ticket AI management chat)."""
+        cfg = self.bot.config
+        return (channel_id in (getattr(cfg, "manager_ai_channel_ids", None) or ())
+                or channel_id in (getattr(cfg, "ticket_ai_orders_channel_ids", None) or ())
+                or self.bot.db.ticket_by_channel(channel_id) is not None)
+
+    def staff_mention(self, message: discord.Message) -> bool:
+        """A staff member (support roles or admin) @mentioned the bot outside the AI's own channels."""
+        me = self.bot.user
+        if (me is None or not getattr(self.bot.config, "ai_staff_mentions", True)
+                or not any(u.id == me.id for u in message.mentions) or self.watching(message.channel.id)
+                or self._handled_elsewhere(message.channel.id)):
+            return False
+        tickets = self.bot.get_cog("Tickets")
+        return tickets.is_staff(message.author) if tickets is not None else is_admin(self.bot, message.author)
+
+    def _manager(self, member):
+        """The management AI for admins (it can act – risky things still need their ✅), if it's available."""
+        import saas_mode
+        manager = self.bot.get_cog("ManagerAI")
+        if manager is None or manager.ai is None or not is_admin(self.bot, member) \
+                or not saas_mode.manager_ai_in_discord():
+            return None
+        return manager
+
+    async def answer_staff(self, message: discord.Message) -> None:
+        me = self.bot.user
+        text = re.sub(rf"<@!?{me.id}>", "", message.content or "").strip()
+        manager = self._manager(message.author)
+        if manager is not None:
+            await manager.handle(message, text or "(I tagged you – what can you do for me here?)")
+            return
+        if self.ai is None:
+            return
+        await self.answer(message, message.author.display_name,
+                          re.sub(rf"<@!?{me.id}>", self._name(), message.content or "").strip() or self._name())
+
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
-        if (message.author.bot or message.guild is None or message.webhook_id is not None
-                or not self.watching(message.channel.id) or self.ai is None):
+        if message.author.bot or message.guild is None or message.webhook_id is not None:
+            return
+        if not self.watching(message.channel.id):
+            if self.staff_mention(message):
+                await self.answer_staff(message)
+            return
+        if self.ai is None:
             return
         text = (message.content or "").strip()
         me = self.bot.user
@@ -193,7 +239,9 @@ class AIChat(commands.Cog):
             return
         now = time.monotonic()
         cooldown = self.bot.config.ai_chat_cooldown
-        if cooldown and now - self._last_user.get(message.author.id, -1e9) < cooldown:
+        tickets = self.bot.get_cog("Tickets")
+        staff = tickets is not None and tickets.is_staff(message.author)   # staff are always answered
+        if cooldown and not staff and now - self._last_user.get(message.author.id, -1e9) < cooldown:
             self._remember(message.channel.id, author, text)
             return
         self._last_user[message.author.id] = now

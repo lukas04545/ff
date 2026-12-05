@@ -1156,6 +1156,14 @@ doesn't know. It only talks: it can't give anything, never pings anyone (@everyo
 answers short, in the member's language. It sees the last messages of the channel as context. Needs the DeepSeek
 API key and the Message Content intent; messages in those channels are sent to DeepSeek.
 
+**Staff @mention the AI anywhere:** when staff (support roles or admins) @mention the bot in **any** channel, the
+AI answers right there – no matter which channel. Admins get the **management AI** (it can do things; risky ones
+still need their ✅ click), other staff get the **chat AI** (talk only, with the knowledge base). In a **ticket**
+the ticket AI answers, even after staff took over – without calling staff, closing the ticket or counting towards
+its reply limit. Staff skip the AI chat cooldown. Players' mentions are still only answered in the AI chat
+channels. Discord sends the bot the text of messages that mention it, so this works without extra intents. Switch:
+**Settings → 🎉 Community → Staff can @mention the AI anywhere** (`AI_STAFF_MENTIONS`, on by default).
+
 **Management AI (does the admin work for you):** pick a private staff channel in **Settings → 🎉 Community →
 Management AI: channel** (`MANAGER_AI_CHANNEL_IDS`). Only admins (`ADMIN_ROLE_IDS` / `ADMIN_USER_IDS`) are
 answered there – every message, no @mention needed; everyone else is ignored. Write what you want in plain words
