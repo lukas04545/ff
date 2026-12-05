@@ -212,6 +212,7 @@ class Config:
     store_nuke_claims: int               # how many members can claim (0 = everyone)
     store_nuke_channel_id: int | None    # where bought nukes drop (empty = the server's system channel)
     nuke_entry_amount: float             # nuke leaderboard: 1 entry per … spent on nukes (0 = no entries)
+    ticket_amount: float                 # raffle tickets: 1 per … of real money spent in the web store (0 = off)
     price_list_file: Path                # prices.txt
     points_name: str                      # e.g. "points", "coins", "scrap"
     points_per_hour: int                  # for linked players while online
@@ -489,6 +490,7 @@ def load_config(env_file: str | os.PathLike = ".env") -> Config:
         store_nuke_claims=max(0, min(_int("STORE_NUKE_CLAIMS", 0), 100_000)),
         store_nuke_channel_id=_int("STORE_NUKE_CHANNEL_ID"),
         nuke_entry_amount=_money("NUKE_ENTRY_AMOUNT", 5.0),
+        ticket_amount=_money("TICKET_AMOUNT", 5.0),
         price_list_file=Path(_get("PRICE_LIST_FILE", "prices.txt") or "prices.txt"),
         points_name=_get("POINTS_NAME", "points") or "points",
         points_per_hour=max(0, _int("POINTS_PER_HOUR", 10)),

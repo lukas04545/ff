@@ -861,6 +861,7 @@ server itself is protected by your host (G-Portal) – the bot can't shield the 
 | `/shop list`, `/shop buy <item>` | everyone | See the shop and buy with your points – delivered in-game to your linked player |
 | `/points balance`, `/points top`, `/points history` | everyone | Your balance, the top 10, your last point changes |
 | `/nukes top [month]` | everyone | Who dropped the most nukes this month, with their entries (1 per 5 spent on nukes) |
+| `/tickets balance`, `/tickets spin`, `/tickets claim` | everyone | Raffle tickets (1 per 5 of real money spent), the ticket slot machine, one-time kit claims (plugin *Raffles & slots*) |
 | `/points give`, `/points take` | Admins | Give or take points |
 | `/giftcard create`, `/giftcard list`, `/giftcard disable` | Owners (server owner, Administrator, `ADMIN_USER_IDS`) | Create web store gift cards (codes are only shown to you), see their balances, disable one |
 | `/giftcard check` | everyone | How much is left on a gift card |
@@ -1653,6 +1654,13 @@ amount on the 💣 Nukes card (0 = no entries column). A live version that reset
 `/leaderboard-panel nukes` (plugin *Live leaderboards* – switch it on under Plugins first), which also
 updates right away every time a nuke drops.
 
+### 🎟️ Raffle tickets
+
+Every web store purchase paid with **real money** (PayPal) gives the buyer's Discord account **1 raffle ticket per
+`TICKET_AMOUNT`** (default 5, Settings → Store; 0 = off) – $12 = 2 tickets, the $2 left over counts towards the next
+purchase. Gift card and admin key payments give none (buying the gift card already did). Each order counts once.
+Tickets are spent in the plugin **🎟️ Raffles & slots**: daily/weekly kit raffles and the ticket slot machine.
+
 ### Player accounts & team slots (My account)
 
 Players can log in on the website to manage their **own** custom kits (the ones they bought): **your web link +
@@ -1762,6 +1770,7 @@ alt accounts from collecting twice. Plugins that pay points need **Points & shop
 | 🏆 Event sign-ups | `/signup create` posts an event with Join / Leave (solo or teams, live countdown, max players); everyone gets a DM when it starts. `/signup winners` records winners (points reward), `/signup leaderboard`. |
 | ❓ Trivia | `/trivia ask` (or automatically every N minutes): a question with 4 answer buttons, the first right answer wins points. Built-in Rust questions + your own. `/trivia top`. |
 | 💣 Auto nuke | Drops a nuke (points for everyone who presses Claim) on Discord every N hours: a warning beforehand in Discord and in game, your points / claim limit / title / channel, an optional role ping, an optional minimum of players online. `/autonuke status`, admins: `/autonuke now`, `skip`, `on`, `off`. |
+| 🎟️ Raffles & slots | Raffle tickets for real money: **1 ticket per 5** (`TICKET_AMOUNT`) spent with PayPal in the web store (gift card / admin key payments don't count, leftovers carry over). A **daily** and a **weekly raffle** post themselves in the raffle channel – members press *Enter* (1 or 5 entries, tickets per entry and a max per member are settings); at the draw time one entry wins, more entries = better odds. Prize: the set kit for 1 day (daily) / 1 week (weekly) – the kit's role as a timed role (a kit without a role becomes a one-time claim). Only the winner is mentioned. `/tickets spin`: a slot machine for tickets (animated) – three alike wins a **one-time claim** of one of the prize kits, used with `/tickets claim` when online. `/tickets balance`; admins: `/tickets give`, `take`, `draw daily/weekly`. | off |
 | 🔌 Connect info (on) | `/connect` – how to join the server, players online, the website. |
 | 👮 Staff activity (on) | `/staffactivity [days]` – per staff member: admin commands and control panel changes, active days, the last action. |
 

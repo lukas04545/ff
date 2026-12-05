@@ -584,6 +584,7 @@ class Storage:
         self._db.commit()
         self._open_links(links_path, path)
         self._ensure_ticket_orders()
+        self._ensure_raffles()
 
     # ------------------------------------------------------------ Shared links (all Rust servers of this bot)
 
@@ -668,6 +669,193 @@ class Storage:
         return self._links.execute(sql, args).fetchall()
 
     # ------------------------------------------------------------ Ticket AI orders (cogs/ticket_orders.py)
+
+    def _ensure_raffles(self) -> None:
+        self._db.executescript("""
+            -- Raffle tickets: 1 per TICKET_AMOUNT of real money (PayPal) spent in the web store (plugins/raffles.py)
+            CREATE TABLE IF NOT EXISTS raffle_wallets (
+                user_id INTEGER PRIMARY KEY,
+                tickets INTEGER NOT NULL DEFAULT 0,
+                earned_total INTEGER NOT NULL DEFAULT 0,
+                spent_cents INTEGER NOT NULL DEFAULT 0,   -- real money counted so far (leftover carries over)
+                bought_tickets INTEGER NOT NULL DEFAULT 0 -- tickets given for that money
+            );
+            CREATE TABLE IF NOT EXISTS raffle_ticket_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                change INTEGER NOT NULL,
+                reason TEXT NOT NULL,
+                order_id INTEGER UNIQUE,                  -- a web store order counts once
+                ts INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS raffles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind TEXT NOT NULL,                       -- daily / weekly
+                kit TEXT NOT NULL,
+                minutes INTEGER NOT NULL,                 -- how long the winner has the kit
+                channel_id INTEGER,
+                message_id INTEGER,
+                ends_at INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'open',      -- open / drawn
+                winner_id INTEGER,
+                result TEXT,
+                created_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS raffle_entries (
+                raffle_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                entries INTEGER NOT NULL,
+                PRIMARY KEY (raffle_id, user_id)
+            );
+            -- One-time kit claims (won on the ticket slot machine or as a raffle fallback): used with /tickets claim
+            CREATE TABLE IF NOT EXISTS kit_vouchers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                kit TEXT NOT NULL,
+                source TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                used_at INTEGER,
+                player TEXT
+            );
+        """)
+        self._db.commit()
+
+    # ------------------------------------------------------------ Raffle tickets
+
+    def raffle_wallet(self, user_id: int) -> dict:
+        row = self._db.execute("SELECT * FROM raffle_wallets WHERE user_id = ?", (user_id,)).fetchone()
+        return dict(row) if row else {"user_id": user_id, "tickets": 0, "earned_total": 0, "spent_cents": 0,
+                                      "bought_tickets": 0}
+
+    def award_ticket_spend(self, user_id: int, amount: float, per: float, *, order_id: int | None = None,
+                           reason: str = "web store") -> int:
+        """Counts real money spent: 1 ticket per `per` (leftover carries over to the next purchase). An order
+        counts once. Returns the tickets given now."""
+        cents, per_cents = int(round(amount * 100)), int(round(per * 100))
+        if cents <= 0 or per_cents <= 0:
+            return 0
+        with self._db:
+            if order_id is not None and self._db.execute("SELECT 1 FROM raffle_ticket_log WHERE order_id = ?",
+                                                         (order_id,)).fetchone():
+                return 0
+            w = self.raffle_wallet(user_id)
+            spent = w["spent_cents"] + cents
+            new = spent // per_cents - w["bought_tickets"]
+            new = max(new, 0)
+            self._db.execute(
+                "INSERT INTO raffle_wallets (user_id, tickets, earned_total, spent_cents, bought_tickets) "
+                "VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET tickets = tickets + excluded.tickets, "
+                "earned_total = earned_total + excluded.earned_total, spent_cents = excluded.spent_cents, "
+                "bought_tickets = raffle_wallets.bought_tickets + excluded.earned_total",
+                (user_id, new, new, spent, new))
+            self._db.execute("INSERT INTO raffle_ticket_log (user_id, change, reason, order_id, ts) "
+                             "VALUES (?, ?, ?, ?, ?)", (user_id, new, reason[:200], order_id, int(time.time())))
+        return int(new)
+
+    def add_tickets(self, user_id: int, amount: int, reason: str) -> int:
+        """Gives (or with a negative amount takes, down to 0) tickets. Returns the new balance."""
+        with self._db:
+            w = self.raffle_wallet(user_id)
+            change = max(amount, -w["tickets"])
+            self._db.execute(
+                "INSERT INTO raffle_wallets (user_id, tickets, earned_total) VALUES (?, ?, ?) "
+                "ON CONFLICT(user_id) DO UPDATE SET tickets = tickets + excluded.tickets, "
+                "earned_total = earned_total + excluded.earned_total",
+                (user_id, change, max(change, 0)))
+            self._db.execute("INSERT INTO raffle_ticket_log (user_id, change, reason, ts) VALUES (?, ?, ?, ?)",
+                             (user_id, change, reason[:200], int(time.time())))
+        return w["tickets"] + change
+
+    def spend_tickets(self, user_id: int, amount: int, reason: str) -> int | None:
+        """Takes `amount` tickets if the member has them. Returns the new balance, or None if not enough."""
+        with self._db:
+            cur = self._db.execute("UPDATE raffle_wallets SET tickets = tickets - ? WHERE user_id = ? "
+                                   "AND tickets >= ?", (amount, user_id, amount))
+            if cur.rowcount == 0:
+                return None
+            self._db.execute("INSERT INTO raffle_ticket_log (user_id, change, reason, ts) VALUES (?, ?, ?, ?)",
+                             (user_id, -amount, reason[:200], int(time.time())))
+        return self.raffle_wallet(user_id)["tickets"]
+
+    def ticket_log(self, user_id: int, limit: int = 10) -> list[sqlite3.Row]:
+        return self._db.execute("SELECT * FROM raffle_ticket_log WHERE user_id = ? AND change != 0 "
+                                "ORDER BY id DESC LIMIT ?", (user_id, limit)).fetchall()
+
+    # ------------------------------------------------------------ Raffles
+
+    def add_raffle(self, kind: str, kit: str, minutes: int, ends_at: int, channel_id: int | None) -> int:
+        with self._db:
+            cur = self._db.execute("INSERT INTO raffles (kind, kit, minutes, channel_id, ends_at, created_at) "
+                                   "VALUES (?, ?, ?, ?, ?, ?)",
+                                   (kind, kit, minutes, channel_id, ends_at, int(time.time())))
+        return int(cur.lastrowid)
+
+    def raffle(self, raffle_id: int) -> sqlite3.Row | None:
+        return self._db.execute("SELECT * FROM raffles WHERE id = ?", (raffle_id,)).fetchone()
+
+    def open_raffle(self, kind: str) -> sqlite3.Row | None:
+        return self._db.execute("SELECT * FROM raffles WHERE kind = ? AND status = 'open' ORDER BY id DESC",
+                                (kind,)).fetchone()
+
+    def raffles(self, limit: int = 20) -> list[sqlite3.Row]:
+        return self._db.execute("SELECT * FROM raffles ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+
+    def set_raffle(self, raffle_id: int, **fields) -> None:
+        sets = ", ".join(f"{k} = ?" for k in fields)
+        with self._db:
+            self._db.execute(f"UPDATE raffles SET {sets} WHERE id = ?", (*fields.values(), raffle_id))
+
+    def raffle_entries(self, raffle_id: int) -> list[sqlite3.Row]:
+        return self._db.execute("SELECT * FROM raffle_entries WHERE raffle_id = ? ORDER BY entries DESC, user_id",
+                                (raffle_id,)).fetchall()
+
+    def enter_raffle(self, raffle_id: int, user_id: int, entries: int, cost: int, max_entries: int) -> str | int:
+        """Buys `entries` entries for cost tickets each (atomic). Returns the member's entries now, or "closed",
+        "max" (would go over max_entries; 0 = no limit) or "tickets" (not enough)."""
+        with self._db:
+            r = self._db.execute("SELECT status, ends_at FROM raffles WHERE id = ?", (raffle_id,)).fetchone()
+            if r is None or r["status"] != "open" or time.time() >= r["ends_at"]:
+                return "closed"
+            row = self._db.execute("SELECT entries FROM raffle_entries WHERE raffle_id = ? AND user_id = ?",
+                                   (raffle_id, user_id)).fetchone()
+            have = row["entries"] if row else 0
+            if max_entries and have + entries > max_entries:
+                return "max"
+            price = entries * cost
+            if price:
+                cur = self._db.execute("UPDATE raffle_wallets SET tickets = tickets - ? WHERE user_id = ? "
+                                       "AND tickets >= ?", (price, user_id, price))
+                if cur.rowcount == 0:
+                    return "tickets"
+                self._db.execute("INSERT INTO raffle_ticket_log (user_id, change, reason, ts) VALUES (?, ?, ?, ?)",
+                                 (user_id, -price, f"raffle #{raffle_id}", int(time.time())))
+            self._db.execute("INSERT INTO raffle_entries (raffle_id, user_id, entries) VALUES (?, ?, ?) "
+                             "ON CONFLICT(raffle_id, user_id) DO UPDATE SET entries = entries + excluded.entries",
+                             (raffle_id, user_id, entries))
+        return have + entries
+
+    # ------------------------------------------------------------ One-time kit claims
+
+    def add_voucher(self, user_id: int, kit: str, source: str) -> int:
+        with self._db:
+            cur = self._db.execute("INSERT INTO kit_vouchers (user_id, kit, source, created_at) VALUES (?, ?, ?, ?)",
+                                   (user_id, kit, source[:100], int(time.time())))
+        return int(cur.lastrowid)
+
+    def vouchers(self, user_id: int, *, unused: bool = True) -> list[sqlite3.Row]:
+        return self._db.execute("SELECT * FROM kit_vouchers WHERE user_id = ?" + (" AND used_at IS NULL"
+                                if unused else "") + " ORDER BY id", (user_id,)).fetchall()
+
+    def use_voucher(self, voucher_id: int, user_id: int, player: str) -> bool:
+        """Marks a claim used (once). False = not this member's or already used."""
+        with self._db:
+            cur = self._db.execute("UPDATE kit_vouchers SET used_at = ?, player = ? WHERE id = ? AND user_id = ? "
+                                   "AND used_at IS NULL", (int(time.time()), player, voucher_id, user_id))
+        return cur.rowcount == 1
+
+    def unuse_voucher(self, voucher_id: int) -> None:
+        with self._db:
+            self._db.execute("UPDATE kit_vouchers SET used_at = NULL, player = NULL WHERE id = ?", (voucher_id,))
 
     def _ensure_ticket_orders(self) -> None:
         self._db.executescript("""

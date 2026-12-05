@@ -366,6 +366,10 @@ FIELDS: list[Field] = [
     Field("NUKE_ENTRY_AMOUNT", "💣 Nuke leaderboard: 1 entry per … spent", "nukes", placeholder="5",
           help="/nukes top shows who dropped the most nukes this month and their entries: one per this much "
                "spent on nukes in the web store (admin key nukes don't count). 0 = no entries column."),
+    Field("TICKET_AMOUNT", "🎟️ 1 raffle ticket per … spent", "store", placeholder="5",
+          help="Buyers get 1 raffle ticket per this much real money (PayPal) spent in the web store – leftovers "
+               "carry over. Not for gift card or admin key payments. Tickets are used in the daily/weekly raffles "
+               "and the ticket slot machine (plugin 🎟️ Raffles & slots). 0 = no tickets."),
     Field("STORE_CHANNEL_ID", "Store purchase log channel", "store", "id", pick="text_channel",
           help="Every web store purchase and problem is posted here. Empty = admin log."),
     # Tip4Serv store (custom kit purchases)
