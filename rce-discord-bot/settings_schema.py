@@ -285,6 +285,15 @@ FIELDS: list[Field] = [
     Field("WELCOME_MESSAGE", "Welcome message", "community", "textarea",
           help="Placeholders: {member} {server} {count} {rules}"),
     Field("AUTO_ROLE_ID", "Auto role for new members", "community", "id", pick="role"),
+    Field("STAFF_ANNOUNCE_CHANNEL_ID", "Staff announcements: channel", "community", "id", pick="text_channel",
+          help="The bot posts here when someone joins the team (gets a staff role), leaves it (loses every staff "
+               "role or leaves the Discord), or is promoted/demoted (by role order). Needs the Server Members "
+               "intent. Empty = off."),
+    Field("STAFF_ANNOUNCE_ROLE_IDS", "Staff announcements: staff roles", "community", "ids", pick="role",
+          help="The roles that make someone staff. Empty = the support roles and admin roles."),
+    Field("STAFF_ANNOUNCE_PING", "Staff announcements: ping the new/promoted member", "community", "bool",
+          help="On (default): a new or promoted team member is mentioned with a ping (only them – never a role or "
+               "@everyone)."),
     Field("DISCORD_LOG_CHANNEL_ID", "Discord log (joins, messages, moderation)", "community", "id",
           pick="text_channel"),
     Field("RULES_CHANNEL_ID", "Rules channel", "community", "id", pick="text_channel"),

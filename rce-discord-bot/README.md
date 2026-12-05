@@ -1789,6 +1789,7 @@ These features come from the KRYVON bot and have been rebuilt and extended here:
 | KRYVON bot | Here |
 |---|---|
 | Welcome message | `WELCOME_CHANNEL_ID` + a freely worded `WELCOME_MESSAGE` with the placeholders `{member}`, `{server}`, `{count}`, `{rules}` |
+| Staff announcements | `STAFF_ANNOUNCE_CHANNEL_ID`: the bot posts when someone joins the team (gets a staff role), leaves it (loses every staff role or leaves the Discord) or is promoted/demoted (by role order). Staff roles: `STAFF_ANNOUNCE_ROLE_IDS` (empty = support + admin roles). `STAFF_ANNOUNCE_PING` (on) pings only the new/promoted member. Needs the Server Members intent |
 | Auto role | `AUTO_ROLE_ID` (with a check that the bot role is high enough) |
 | Logs (join/leave, deleted/edited messages, moderation) | `DISCORD_LOG_CHANNEL_ID`, plus giveaways |
 | `/timeout`, `/kick`, `/ban`, `/purge` | `/mod …`, plus `untimeout`, `unban`, purge by user, DM to the affected member |

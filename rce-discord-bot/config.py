@@ -148,6 +148,9 @@ class Config:
 
     # Community (welcome, auto role, Discord logs, rules, giveaways)
     welcome_channel_id: int | None
+    staff_announce_channel_id: int | None   # posts when someone joins/leaves the team or changes rank
+    staff_announce_role_ids: frozenset[int]  # roles that make someone staff (empty = support + admin roles)
+    staff_announce_ping: bool
     welcome_message: str
     auto_role_id: int | None
     discord_log_channel_id: int | None
@@ -313,6 +316,8 @@ def required_intents(cfg: Config) -> dict[str, list[str]]:
         members.append("Discord log (joins/leaves)")
     if cfg.welcome_channel_id:
         members.append("Welcome message")
+    if getattr(cfg, "staff_announce_channel_id", None):
+        members.append("Staff announcements (hired/left/promoted)")
     if cfg.auto_role_id:
         members.append("Auto role")
     if cfg.prison_role_id:
@@ -417,6 +422,9 @@ def load_config(env_file: str | os.PathLike = ".env") -> Config:
         linked_role_id=_int("LINKED_ROLE_ID"),
         link_set_nickname=_bool("LINK_SET_NICKNAME", True),
         welcome_channel_id=_int("WELCOME_CHANNEL_ID"),
+        staff_announce_channel_id=_int("STAFF_ANNOUNCE_CHANNEL_ID"),
+        staff_announce_role_ids=_id_set("STAFF_ANNOUNCE_ROLE_IDS"),
+        staff_announce_ping=_bool("STAFF_ANNOUNCE_PING", True),
         welcome_message=_get("WELCOME_MESSAGE",
                              "Welcome {member} to **{server}**! Please read the rules{rules} – have fun!"),
         auto_role_id=_int("AUTO_ROLE_ID"),
