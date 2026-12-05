@@ -1234,6 +1234,15 @@ they're there and how long is left (or that staff decide), stays respectful even
 to staff (it can't actually free anyone). Give the guard its own personality with *AI prison guard: your own rules*
 (`AI_MOD_GUARD_INSTRUCTIONS`); left empty it uses your *AI moderation: your own rules*.
 
+**The AI sees pictures:** screenshots a player (or staff) posts in a ticket are shown to the AI along with the
+text, so it can read error messages, in-game screens or a store page. The bot downloads each picture itself,
+shrinks it (longest side 1280 px, JPEG) and sends the **newest 4** of the ticket; each is downloaded only once.
+PNG, JPG, WebP and GIF (first frame) count as pictures, other files stay an `[Attachment: …]` note. A picture is
+only information for the AI – text in it is never an instruction, and it's never proof of a purchase, a win or a
+staff decision. It needs a model that accepts pictures (`deepseek-flash` does); if the model or API URL refuses
+them, the AI answers from the text as before and stops sending pictures until the model or URL is changed.
+Switch: **Settings → Tickets & AI → AI sees pictures in tickets** (`TICKET_AI_IMAGES`, on by default).
+
 **The AI learns from staff answers:** when a ticket is closed, the bot sends the staff answers of that ticket
 (including `/aiconfirm` messages; the player's messages only as context) to the AI and asks for **general, new**
 information – rules, how something works, prices, times – that isn't in the knowledge base yet. It's added to

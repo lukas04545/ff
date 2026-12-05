@@ -130,9 +130,9 @@ def _ai_says(env, monkeypatch, raw):
     async def chat_json(messages):
         return raw
 
-    async def history(channel, ticket):
+    async def history(channel, ticket, images=None):
         return [("user", "Bob: all fixed now, thanks!")]
-    env.tickets.ai = SimpleNamespace(enabled=True, model="m", chat_json=chat_json)
+    env.tickets.ai = SimpleNamespace(enabled=True, model="m", base_url="u", chat_json=chat_json)
     monkeypatch.setattr(env.tickets, "_ai_tools", lambda: [])
     monkeypatch.setattr(env.tickets, "_history", history)
     env.channel.typing = lambda: _NoCtx()

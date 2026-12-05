@@ -153,6 +153,11 @@ FIELDS: list[Field] = [
           help="On (default): the AI can look up which custom kits the ticket owner's Discord roles allow, "
                "when they last claimed them, and claim one for them – same rules as /customkit claim "
                "(role, cooldown, linked player). Never for anyone else."),
+    Field("TICKET_AI_IMAGES", "AI sees pictures in tickets", "tickets", "bool",
+          help="On (default): screenshots players post in a ticket are shown to the AI (the last 4, shrunk), so it "
+               "can read error messages and in-game screens. Needs a model that accepts pictures (deepseek-flash "
+               "does) – if it doesn't, the AI answers from the text as before. A picture is never proof of a "
+               "purchase or a staff decision for the AI."),
     Field("TICKET_AI_LEARN", "AI learns from staff answers", "tickets", "bool",
           help="On (default): when a ticket is closed, general information staff gave in it (rules, how things "
                "work, prices, times …) is added to the knowledge base under \"Learned from tickets\" – nothing "
