@@ -9,6 +9,7 @@ from tests.test_kit_requests import env  # noqa: F401
 from tests.test_webshop import shop  # noqa: F401
 
 BUYER = 123456789012345678
+DM = {"closed": False}
 
 
 class Channel:
@@ -29,9 +30,17 @@ def store(shop, monkeypatch):  # noqa: F811
     from cogs.store import Store
     bot = shop.env.bot
     bot.config = replace(bot.config, tip4serv_nuke_channel_id=555, tip4serv_nuke_credits={"4567": 10.0})
-    audits = []
+    audits, dms = [], []
     monkeypatch.setattr(bot, "audit", audits.append)
-    return NS(cog=Store(bot), bot=bot, db=shop.db, shop=shop.s, audits=audits)
+
+    async def send(embed=None, **kw):
+        if DM["closed"]:
+            import discord
+            raise discord.Forbidden(NS(status=403, reason="closed"), "Cannot send messages to this user")
+        dms.append(embed)
+    DM["closed"] = False
+    monkeypatch.setattr(bot, "get_user", lambda uid: NS(id=uid, send=send))
+    return NS(cog=Store(bot), bot=bot, db=shop.db, shop=shop.s, audits=audits, dms=dms)
 
 
 def run(coro):
@@ -58,11 +67,12 @@ def test_nuke_gives_owned_store_credit_once(store):
     assert len(cards) == 1 and cards[0]["code"] == row["code"] and cards[0]["balance"] == 10.0
     assert "Tip4Serv nuke TX-1" in cards[0]["note"]
     text = ch.sent[0][0]
-    assert f"<@{BUYER}>" in text and "/storecredit" in text and row["code"] not in text      # code never public
+    assert f"<@{BUYER}>" in text and "sent by DM" in text and row["code"] not in text      # code never public
+    assert len(store.dms) == 1 and row["code"] in store.dms[0].description and "10.00" in store.dms[0].description
     assert ch.sent[0][1]["allowed_mentions"].users is False
     # the same transaction again (repost / bot restart catch-up): nothing new
     assert run(store.cog.read_nuke(msg(f"<@{BUYER}>Paid 9.99 USD TX-1 4567", ch, mid=2))) == "credited"
-    assert len(store.db.owned_gift_cards(BUYER)) == 1 and len(ch.sent) == 1
+    assert len(store.db.owned_gift_cards(BUYER)) == 1 and len(ch.sent) == 1 and len(store.dms) == 1
     # only the buyer sees the code
     embed = store.cog.credit_embed(BUYER)
     assert row["code"] in embed.description and "10.00" in embed.description
@@ -109,3 +119,15 @@ def test_account_page_shows_own_credit(store):
     mine = store.db.owned_gift_cards(7)[0]["code"]
     other = store.db.owned_gift_cards(8)[0]["code"]
     assert "Your store credit" in seen["body"] and mine in seen["body"] and other not in seen["body"]
+
+
+def test_closed_dms_still_credit(store):
+    DM["closed"] = True
+    ch = Channel()
+    store.bot.config = replace(store.bot.config, tip4serv_nuke_credits={"32": 5.0})
+    try:
+        assert run(store.cog.read_nuke(msg(f"<@{BUYER}>Paid 1.88 EUR 6B14983175D81 32", ch))) == "credited"
+    finally:
+        DM["closed"] = False
+    assert store.db.owned_gift_cards(BUYER)[0]["balance"] == 5.0 and not store.dms
+    assert "DMs are closed" in ch.sent[-1][0]

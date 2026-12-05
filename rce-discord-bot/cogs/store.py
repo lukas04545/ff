@@ -191,17 +191,36 @@ class Store(commands.Cog):
         db.set_tip4serv_nuke(transaction_id, status="credited", credit=amount, code=code, credited_at=int(time.time()))
         self.bot.audit(f"🎁 <@{row['discord_id']}> got {shop.fmt(amount)} store credit for Tip4Serv nuke "
                        f"`{safe_md(transaction_id)}`")
+        dm = await self.dm_credit(int(row["discord_id"]), code, shop.fmt(amount), transaction_id)
         channel = message.channel if message is not None else (
             self.bot.get_channel(row["channel_id"]) if row["channel_id"] else None)
         if channel is not None:              # the code itself is never posted – only the buyer sees it
+            where = "the code was sent by DM (also in `/storecredit`)" if dm else \
+                "DMs are closed – see your code with `/storecredit`"
             try:
                 await channel.send(f"✅ <@{row['discord_id']}> got **{shop.fmt(amount)}** store credit for this nuke "
-                                   f"(transaction `{safe_md(transaction_id)}`) – see your code with `/storecredit`.",
+                                   f"(transaction `{safe_md(transaction_id)}`) – {where}.",
                                    allowed_mentions=discord.AllowedMentions.none(),
                                    reference=message.to_reference(fail_if_not_exists=False) if message else None)
             except discord.HTTPException as exc:
                 log.debug("Tip4Serv nuke confirmation: %s", exc)
         return "credited"
+
+    async def dm_credit(self, user_id: int, code: str, amount: str, transaction_id: str) -> bool:
+        """Sends the buyer their new store credit code by DM (only them). False = DMs closed / user not found."""
+        user = self.bot.get_user(user_id)
+        try:
+            user = user or await self.bot.fetch_user(user_id)
+            embed = discord.Embed(title="🎁 Your store credit", colour=discord.Colour(0x2ECC71), description=(
+                f"Thanks for your nuke! You got **{amount}** store credit for the website.\n\n"
+                f"**Code:** `{code}`\n\nEnter it as the **gift card** at checkout. Keep it private – whoever has "
+                f"the code can spend it. All your codes: `/storecredit`."))
+            embed.set_footer(text=f"Tip4Serv transaction {transaction_id}")
+            await user.send(embed=embed)
+        except (discord.HTTPException, AttributeError) as exc:
+            log.info("Store credit DM to %s failed: %s", user_id, exc)
+            return False
+        return True
 
     def credit_embed(self, user_id: int) -> discord.Embed:
         shop = self.bot.get_cog("WebShop")
