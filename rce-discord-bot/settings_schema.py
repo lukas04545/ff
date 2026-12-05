@@ -383,6 +383,18 @@ FIELDS: list[Field] = [
           help="Where Tip4Serv's Discord bot posts purchases, e.g. \"Thank you <@{discord_id}> for your {total_paid} "
                "{currency} donation !\". The bot reads the buyer (mention), amount and currency from every bot "
                "message there – no key or webhook needed. Empty = off."),
+    Field("TIP4SERV_NUKE_CHANNEL_ID", "💣 Tip4Serv nuke channel (store credit)", "store", "id",
+          pick="text_channel",
+          help="Where Tip4Serv posts nuke purchases as \"<@{discord_id}>Paid {total_paid} {currency} "
+               "{transaction_id} {product_id}\" (set this as the product's Discord message). The buyer gets store "
+               "credit for the website (a gift card that belongs to their account – they see the code with "
+               "/storecredit and on My account). Every transaction ID is saved and credited once. Only messages "
+               "from bots/webhooks count – members can't fake one. Empty = off."),
+    Field("TIP4SERV_NUKE_CREDITS", "💣 Store credit per Tip4Serv nuke (product ID = amount)", "store", "textarea",
+          placeholder="12345 = 10\n67890 = 25",
+          help="One line per Tip4Serv product ID: how much store credit (store currency) the buyer gets for it, "
+               "e.g. 12345 = 10. Use a dot for decimals (7.50). A product not listed here gives no credit – the "
+               "transaction is still saved, and credited once you add the product (/tip4serv nukes credit)."),
     Field("TIP4SERV_AUTO_APPROVE", "Approve paid custom kits automatically", "store", "bool",
           help="On (default): a NEW custom kit request is approved by itself when the buyer's Tip4Serv payment "
                "covers the price from the price list (web → Shop → Price list) and every item has a price. Each "

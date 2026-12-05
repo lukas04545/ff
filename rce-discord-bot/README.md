@@ -862,6 +862,7 @@ server itself is protected by your host (G-Portal) – the bot can't shield the 
 | `/points balance`, `/points top`, `/points history` | everyone | Your balance, the top 10, your last point changes |
 | `/nukes top [month]` | everyone | Who dropped the most nukes this month, with their entries (1 per 5 spent on nukes) |
 | `/tickets balance`, `/tickets spin`, `/tickets claim` | everyone | Raffle tickets (1 per 5 of real money spent), the ticket slot machine, one-time kit claims (plugin *Raffles & slots*) |
+| `/storecredit` | everyone | Your store credit codes for the website (only you see them) |
 | `/points give`, `/points take` | Admins | Give or take points |
 | `/giftcard create`, `/giftcard list`, `/giftcard disable` | Owners (server owner, Administrator, `ADMIN_USER_IDS`) | Create web store gift cards (codes are only shown to you), see their balances, disable one |
 | `/giftcard check` | everyone | How much is left on a gift card |
@@ -1653,6 +1654,23 @@ with the admin key count as drops but give no entries, and the bot's own auto nu
 amount on the 💣 Nukes card (0 = no entries column). A live version that resets every month:
 `/leaderboard-panel nukes` (plugin *Live leaderboards* – switch it on under Plugins first), which also
 updates right away every time a nuke drops.
+
+### 💣 Tip4Serv nukes → store credit
+
+Sell a nuke on Tip4Serv and give the buyer **store credit for the website** for it:
+
+1. On the Tip4Serv product, set the Discord message to
+   `<@{discord_id}>Paid {total_paid} {currency} {transaction_id} {product_id}` and let Tip4Serv post it in a channel.
+2. Settings → Store: pick that channel as **💣 Tip4Serv nuke channel** (`TIP4SERV_NUKE_CHANNEL_ID`) and set the credit
+   per product in **Store credit per Tip4Serv nuke** (`TIP4SERV_NUKE_CREDITS`), one line per product ID:
+   `12345 = 10` (dot for decimals).
+
+Every message there is read once per **transaction ID** (all of them are saved, also after a restart – the bot reads
+the last 100 messages). Only messages from bots/webhooks count, so members can't fake one. The buyer gets a gift card
+code for the amount that **belongs to their Discord account**; the bot answers in the channel *without* the code, and
+the buyer sees it with **`/storecredit`** (only they see it) and on **My account** on the website, and enters it as
+the gift card at checkout. A product without an amount is saved as *no credit set* (an admin log line tells you) –
+add the amount and run `/tip4serv nukes credit`. Staff: `/tip4serv nukes list [member]`.
 
 ### 🎟️ Raffle tickets
 

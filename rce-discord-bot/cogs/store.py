@@ -15,8 +15,8 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from support.tip4serv import (Tip4ServClient, Tip4ServError, parse_announcement, parse_command, parse_webhook,
-                              strip_private)
+from support.tip4serv import (Tip4ServClient, Tip4ServError, parse_announcement, parse_command, parse_nuke,
+                              parse_webhook, strip_private)
 from utils import is_admin, safe_md
 
 if TYPE_CHECKING:
@@ -29,6 +29,7 @@ POLL_SECONDS = 60
 
 class Store(commands.Cog):
     tip4serv = app_commands.Group(name="tip4serv", description="Tip4Serv purchases (staff)", guild_only=True)
+    nukes = app_commands.Group(name="nukes", description="Tip4Serv nukes -> store credit (staff)", parent=tip4serv)
 
     def __init__(self, bot: "RceBot") -> None:
         self.bot = bot
@@ -114,6 +115,8 @@ class Store(commands.Cog):
             return False                      # only other bots (Tip4Serv) – members can't fake purchases
         text = " ".join([message.content or ""] + [f"{e.title or ''} {e.description or ''} " + " ".join(
             f"{f.name} {f.value}" for f in e.fields) for e in message.embeds])
+        if message.channel.id == self.bot.config.tip4serv_nuke_channel_id and parse_nuke(text):
+            return False                      # a nuke (store credit) – never a kit payment
         parsed = parse_announcement(text)
         if parsed is None:
             return False
@@ -131,8 +134,130 @@ class Store(commands.Cog):
         self.received += 1
         return True
 
+    # ------------------------------------------------------------ Tip4Serv nukes -> store credit
+
+    @staticmethod
+    def _text(message: discord.Message) -> str:
+        return " ".join([message.content or ""] + [f"{e.title or ''} {e.description or ''} " + " ".join(
+            f"{f.name} {f.value}" for f in e.fields) for e in message.embeds])
+
+    async def read_nuke(self, message: discord.Message) -> str | None:
+        """A nuke purchase Tip4Serv posted in TIP4SERV_NUKE_CHANNEL_ID: saves the transaction (once) and gives the
+        buyer store credit. Returns the transaction's status, or None if the message isn't one."""
+        cfg = self.bot.config
+        if not cfg.tip4serv_nuke_channel_id or message.channel.id != cfg.tip4serv_nuke_channel_id:
+            return None
+        if not (message.author.bot or message.webhook_id) or (self.bot.user and message.author.id == self.bot.user.id):
+            return None                       # only Tip4Serv (a bot / webhook) – members can't fake a purchase
+        parsed = parse_nuke(self._text(message))
+        if parsed is None:
+            return None
+        tx = parsed["transaction_id"]
+        if self.bot.db.add_tip4serv_nuke(tx, discord_id=parsed["discord_id"], product_id=parsed["product_id"],
+                                         total_paid=parsed["amount"], currency=parsed["currency"], status="new",
+                                         channel_id=message.channel.id, message_id=message.id):
+            self.bot.audit(f"💣 Tip4Serv nuke `{safe_md(tx)}`: <@{parsed['discord_id']}> paid {parsed['amount']:.2f} "
+                           f"{parsed['currency']} (product {safe_md(parsed['product_id'])})")
+        return await self.credit_nuke(tx, message=message)
+
+    async def credit_nuke(self, transaction_id: str, *, message: discord.Message | None = None) -> str:
+        """Gives the store credit for a saved transaction – once. Returns its status."""
+        db = self.bot.db
+        row = db.tip4serv_nuke(transaction_id)
+        if row is None:
+            return "missing"
+        if row["status"] in ("credited", "crediting"):
+            return row["status"]
+        amount = self.bot.config.tip4serv_nuke_credits.get(row["product_id"])
+        if not amount:
+            if row["status"] != "no credit set":
+                db.set_tip4serv_nuke(transaction_id, status="no credit set")
+                self.bot.audit(f"⚠️ Tip4Serv nuke `{safe_md(transaction_id)}` (<@{row['discord_id']}>): product "
+                               f"`{safe_md(row['product_id'])}` has no store credit set (Settings → Store) – then "
+                               "use /tip4serv nukes credit")
+            return "no credit set"
+        shop = self.bot.get_cog("WebShop")
+        if shop is None or not db.claim_tip4serv_nuke(transaction_id):
+            return "failed" if shop is None else db.tip4serv_nuke(transaction_id)["status"]
+        try:
+            code = shop.create_gift_cards(amount, 1, f"Tip4Serv nuke {transaction_id}",
+                                          note=f"Tip4Serv nuke {transaction_id} (product {row['product_id']})",
+                                          owner_id=int(row["discord_id"]))[0]
+        except Exception as exc:
+            db.set_tip4serv_nuke(transaction_id, status="failed")
+            log.warning("Store credit for Tip4Serv nuke %s failed: %s", transaction_id, exc)
+            self.bot.audit(f"⚠️ Store credit for Tip4Serv nuke `{safe_md(transaction_id)}` failed: {safe_md(str(exc))}")
+            return "failed"
+        db.set_tip4serv_nuke(transaction_id, status="credited", credit=amount, code=code, credited_at=int(time.time()))
+        self.bot.audit(f"🎁 <@{row['discord_id']}> got {shop.fmt(amount)} store credit for Tip4Serv nuke "
+                       f"`{safe_md(transaction_id)}`")
+        channel = message.channel if message is not None else (
+            self.bot.get_channel(row["channel_id"]) if row["channel_id"] else None)
+        if channel is not None:              # the code itself is never posted – only the buyer sees it
+            try:
+                await channel.send(f"✅ <@{row['discord_id']}> got **{shop.fmt(amount)}** store credit for this nuke "
+                                   f"(transaction `{safe_md(transaction_id)}`) – see your code with `/storecredit`.",
+                                   allowed_mentions=discord.AllowedMentions.none(),
+                                   reference=message.to_reference(fail_if_not_exists=False) if message else None)
+            except discord.HTTPException as exc:
+                log.debug("Tip4Serv nuke confirmation: %s", exc)
+        return "credited"
+
+    def credit_embed(self, user_id: int) -> discord.Embed:
+        shop = self.bot.get_cog("WebShop")
+        cards = self.bot.db.owned_gift_cards(user_id)
+        fmt = (lambda a: shop.fmt(a)) if shop is not None else (lambda a: f"{a:.2f}")      # noqa: E731
+        e = discord.Embed(title="🎁 Your store credit", colour=discord.Colour(0x2ECC71))
+        if not cards:
+            e.description = "You don't have any store credit right now."
+            return e
+        e.description = (f"# {fmt(sum(c['balance'] for c in cards))}\n" + "\n".join(
+            f"`{c['code']}` – **{fmt(c['balance'])}** left" + (f" (of {fmt(c['initial'])})"
+                                                              if c["balance"] != c["initial"] else "")
+            for c in cards[:15]) + "\n\nEnter a code as the **gift card** at checkout on the website. Keep your codes "
+            "private – whoever has a code can spend it.")
+        return e
+
+    @app_commands.command(name="storecredit", description="Your store credit for the website (only you see it).")
+    @app_commands.guild_only()
+    async def storecredit_cmd(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_message(embed=self.credit_embed(interaction.user.id), ephemeral=True)
+
+    @nukes.command(name="list", description="The latest Tip4Serv nuke transactions and their store credit.")
+    @app_commands.describe(member="Only this member's")
+    async def nukes_list_cmd(self, interaction: discord.Interaction, member: discord.Member | None = None) -> None:
+        if not self._allowed(interaction.user):
+            await interaction.response.send_message("⛔ Staff only.", ephemeral=True)
+            return
+        rows = self.bot.db.tip4serv_nukes(15, discord_id=member.id if member else None)
+        icon = {"credited": "✅", "no credit set": "⚠️", "failed": "❌"}
+        lines = [f"{icon.get(r['status'], '⏳')} `{safe_md(r['transaction_id'])}` <@{r['discord_id']}> – paid "
+                 f"{r['total_paid']:.2f} {r['currency'] or ''} – product `{safe_md(r['product_id'])}` – "
+                 + (f"**{r['credit']:.2f}** credit" if r["status"] == "credited" else r["status"])
+                 + f" – <t:{r['received_at']}:R>" for r in rows]
+        await interaction.response.send_message("\n".join(lines)[:1900] or "No Tip4Serv nukes received yet.",
+                                                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+    @nukes.command(name="credit", description="Gives the store credit for nukes that got none yet (after you set "
+                                              "the product's amount).")
+    async def nukes_credit_cmd(self, interaction: discord.Interaction) -> None:
+        if not is_admin(self.bot, interaction.user):
+            await interaction.response.send_message("⛔ Admins only.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        open_ = [r for r in self.bot.db.tip4serv_nukes(500) if r["status"] in ("no credit set", "failed", "new")]
+        done = [r for r in open_ if await self.credit_nuke(r["transaction_id"]) == "credited"]
+        missing = sorted({r["product_id"] for r in open_ if r not in done
+                          and r["product_id"] not in self.bot.config.tip4serv_nuke_credits})
+        await interaction.followup.send(
+            f"✅ Credited {len(done)} of {len(open_)} nuke(s)."
+            + (f" Still no amount set for product(s): {', '.join(f'`{safe_md(p)}`' for p in missing)}." if missing
+               else ""), ephemeral=True)
+
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
+        if self.bot.config.tip4serv_nuke_channel_id and message.channel.id == self.bot.config.tip4serv_nuke_channel_id:
+            await self.read_nuke(message)
         if self.bot.config.tip4serv_channel_id and message.channel.id == self.bot.config.tip4serv_channel_id:
             if await self.read_announcement(message):
                 requests = self.bot.get_cog("KitRequests")
@@ -142,6 +267,14 @@ class Store(commands.Cog):
     @commands.Cog.listener()
     async def on_ready(self) -> None:
         """Catch up on purchases posted while the bot was offline (last 100 messages)."""
+        nuke_id = self.bot.config.tip4serv_nuke_channel_id
+        nuke_channel = self.bot.get_channel(nuke_id) if nuke_id else None
+        if nuke_channel is not None:
+            try:
+                async for message in nuke_channel.history(limit=100, oldest_first=False):
+                    await self.read_nuke(message)
+            except discord.HTTPException as exc:
+                log.warning("Tip4Serv nuke channel could not be read: %s", exc)
         channel_id = self.bot.config.tip4serv_channel_id
         channel = self.bot.get_channel(channel_id) if channel_id else None
         if channel is None:

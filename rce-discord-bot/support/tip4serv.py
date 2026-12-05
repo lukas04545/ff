@@ -212,6 +212,19 @@ _ORDER = re.compile(r"\b(?:order|payment|receipt|transaction)(?:\s*id)?\s*[:#]?\
                     re.I)
 
 
+_NUKE = re.compile(r"<@!?(\d{15,21})>\s*Paid\s+([0-9]+(?:[.,][0-9]{1,2})?)\s+([A-Za-z]{3})\s+([\w.:-]{1,80})\s+"
+                   r"([\w.:-]{1,60})", re.I)
+
+
+def parse_nuke(text: str) -> dict | None:
+    """A Tip4Serv nuke purchase "<@{discord_id}>Paid {total_paid} {currency} {transaction_id} {product_id}"."""
+    m = _NUKE.search(text or "")
+    if not m:
+        return None
+    return {"discord_id": int(m.group(1)), "amount": float(m.group(2).replace(",", ".")),
+            "currency": m.group(3).upper(), "transaction_id": m.group(4), "product_id": m.group(5)}
+
+
 def parse_announcement(text: str) -> dict | None:
     """Buyer (first user mention), amount and currency from a purchase announcement; None if one is missing."""
     m = _MENTION.search(text or "")

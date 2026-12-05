@@ -580,6 +580,9 @@ class Storage:
         if "discount_code" not in columns:         # a discount code used in the basket, and how much it took off
             self._db.execute("ALTER TABLE store_orders ADD COLUMN discount_code TEXT")
             self._db.execute("ALTER TABLE store_orders ADD COLUMN discount_amount REAL NOT NULL DEFAULT 0")
+        gift_columns = {r["name"] for r in self._db.execute("PRAGMA table_info(gift_cards)")}
+        if "owner_id" not in gift_columns:         # store credit that belongs to a Discord account (Tip4Serv nukes)
+            self._db.execute("ALTER TABLE gift_cards ADD COLUMN owner_id INTEGER")
         self._db.execute("PRAGMA foreign_keys = ON")
         self._db.commit()
         self._open_links(links_path, path)
@@ -706,6 +709,22 @@ class Storage:
                 user_id INTEGER NOT NULL,
                 entries INTEGER NOT NULL,
                 PRIMARY KEY (raffle_id, user_id)
+            );
+            -- Tip4Serv nuke purchases read from the Discord channel: every transaction ID once, and the store
+            -- credit (an owned gift card) it gave
+            CREATE TABLE IF NOT EXISTS tip4serv_nukes (
+                transaction_id TEXT PRIMARY KEY,
+                discord_id INTEGER NOT NULL,
+                product_id TEXT NOT NULL,
+                total_paid REAL,
+                currency TEXT,
+                status TEXT NOT NULL,                     -- new / credited / no credit set / failed / crediting
+                credit REAL,
+                code TEXT,                                -- the gift card (store credit) it created
+                channel_id INTEGER,
+                message_id INTEGER,
+                received_at INTEGER NOT NULL,
+                credited_at INTEGER
             );
             -- One-time kit claims (won on the ticket slot machine or as a raffle fallback): used with /tickets claim
             CREATE TABLE IF NOT EXISTS kit_vouchers (
@@ -2310,11 +2329,56 @@ class Storage:
         return cur.rowcount > 0
 
     def add_gift_card(self, code: str, amount: float, currency: str, created_by: str, *, note: str | None = None,
-                      expires_at: int | None = None, order_id: int | None = None) -> None:
+                      expires_at: int | None = None, order_id: int | None = None,
+                      owner_id: int | None = None) -> None:
         self._db.execute("INSERT INTO gift_cards (code, initial, balance, currency, note, created_by, created_at, "
-                         "expires_at, order_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                         (code, amount, amount, currency, note, created_by, int(time.time()), expires_at, order_id))
+                         "expires_at, order_id, owner_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                         (code, amount, amount, currency, note, created_by, int(time.time()), expires_at, order_id,
+                          owner_id))
         self._db.commit()
+
+    def owned_gift_cards(self, owner_id: int, *, usable: bool = True) -> list[sqlite3.Row]:
+        """Store credit that belongs to a Discord account (newest first); usable = balance left, not disabled."""
+        sql = "SELECT * FROM gift_cards WHERE owner_id = ?"
+        if usable:
+            sql += " AND balance > 0 AND disabled = 0 AND (expires_at IS NULL OR expires_at > ?)"
+        return self._db.execute(sql + " ORDER BY created_at DESC",
+                                (owner_id, int(time.time())) if usable else (owner_id,)).fetchall()
+
+    # ------------------------------------------------------------ Tip4Serv nukes -> store credit
+
+    def tip4serv_nuke(self, transaction_id: str) -> sqlite3.Row | None:
+        return self._db.execute("SELECT * FROM tip4serv_nukes WHERE transaction_id = ?", (transaction_id,)).fetchone()
+
+    def add_tip4serv_nuke(self, transaction_id: str, *, discord_id: int, product_id: str, total_paid: float,
+                          currency: str, status: str, channel_id: int | None, message_id: int | None) -> bool:
+        """Saves a transaction (once). False = this transaction ID is known already."""
+        with self._db:
+            cur = self._db.execute(
+                "INSERT OR IGNORE INTO tip4serv_nukes (transaction_id, discord_id, product_id, total_paid, currency, "
+                "status, channel_id, message_id, received_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (transaction_id, discord_id, product_id, total_paid, currency, status, channel_id, message_id,
+                 int(time.time())))
+        return cur.rowcount == 1
+
+    def set_tip4serv_nuke(self, transaction_id: str, **fields) -> None:
+        sets = ", ".join(f"{k} = ?" for k in fields)
+        with self._db:
+            self._db.execute(f"UPDATE tip4serv_nukes SET {sets} WHERE transaction_id = ?",
+                             (*fields.values(), transaction_id))
+
+    def claim_tip4serv_nuke(self, transaction_id: str) -> bool:
+        """Takes a transaction for crediting (atomic, so it is credited once). False = credited / being credited."""
+        with self._db:
+            cur = self._db.execute("UPDATE tip4serv_nukes SET status = 'crediting' WHERE transaction_id = ? AND "
+                                   "status IN ('new', 'no credit set', 'failed')", (transaction_id,))
+        return cur.rowcount == 1
+
+    def tip4serv_nukes(self, limit: int = 20, *, discord_id: int | None = None) -> list[sqlite3.Row]:
+        if discord_id is not None:
+            return self._db.execute("SELECT * FROM tip4serv_nukes WHERE discord_id = ? ORDER BY received_at DESC "
+                                    "LIMIT ?", (discord_id, limit)).fetchall()
+        return self._db.execute("SELECT * FROM tip4serv_nukes ORDER BY received_at DESC LIMIT ?", (limit,)).fetchall()
 
     def gift_card(self, code: str) -> sqlite3.Row | None:
         return self._db.execute("SELECT * FROM gift_cards WHERE code = ?", (code,)).fetchone()
