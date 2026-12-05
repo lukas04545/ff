@@ -1667,8 +1667,8 @@ Sell a nuke on Tip4Serv and give the buyer **store credit for the website** for 
 
 Every message there is read once per **transaction ID** (all of them are saved, also after a restart – the bot reads
 the last 100 messages). Only messages from bots/webhooks count, so members can't fake one. The buyer gets a gift card
-code for the amount that **belongs to their Discord account**; the bot answers in the channel *without* the code, and
-the buyer sees it with **`/storecredit`** (only they see it) and on **My account** on the website, and enters it as
+code for the amount that **belongs to their Discord account** and the bot **DMs them the code**. It answers in the
+channel *without* the code; the buyer also sees it with **`/storecredit`** (only they see it) and on **My account** on the website, and enters it as
 the gift card at checkout. A product without an amount is saved as *no credit set* (an admin log line tells you) –
 add the amount and run `/tip4serv nukes credit`. Staff: `/tip4serv nukes list [member]`.
 
