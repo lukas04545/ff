@@ -37,6 +37,22 @@ def _money(name: str, default: float = 0.0) -> float:
     return value if 0 <= value <= 10_000 else default
 
 
+def _credits(name: str) -> dict[str, float]:
+    """"12345 = 10, 67890 = 25" (one per line or comma-separated) -> {"12345": 10.0, "67890": 25.0}."""
+    out: dict[str, float] = {}
+    for part in _get(name).replace("\\n", "\n").replace(";", "\n").replace(",", "\n").splitlines():
+        if "=" not in part:
+            continue
+        pid, _, value = part.partition("=")
+        try:
+            amount = round(float(value.strip()), 2)
+        except ValueError:
+            continue
+        if pid.strip() and 0 < amount <= 10_000:
+            out[pid.strip()[:60]] = amount
+    return out
+
+
 def _int(name: str, default: int | None = None) -> int | None:
     raw = _get(name)
     if not raw:
@@ -193,6 +209,8 @@ class Config:
     manager_ai_web: bool                   # it may use the admin website's API (changes confirmed by the admin)
     manager_ai_console: bool               # it may run console commands (each one confirmed by the admin)
     tip4serv_channel_id: int | None      # channel where Tip4Serv's Discord bot announces purchases
+    tip4serv_nuke_channel_id: int | None  # channel with Tip4Serv nuke purchases -> store credit
+    tip4serv_nuke_credits: dict[str, float]  # Tip4Serv product ID -> store credit per nuke
     tip4serv_auto_approve: bool          # paid + priced new custom kits are approved by the bot
     tip4serv_name_match: bool            # payments may be matched by in-game name (not only Discord ID)
     paypal_client_id: str                # web store checkout (empty = PayPal off)
@@ -313,6 +331,8 @@ def required_intents(cfg: Config) -> dict[str, list[str]]:
         message_content.append("AI prison guard")
     if getattr(cfg, "tip4serv_channel_id", None):
         message_content.append("Tip4Serv purchase messages")
+    if getattr(cfg, "tip4serv_nuke_channel_id", None):
+        message_content.append("Tip4Serv nuke store credit")
     if cfg.discord_log_channel_id:
         message_content.append("Discord log")
         members.append("Discord log (joins/leaves)")
@@ -469,6 +489,8 @@ def load_config(env_file: str | os.PathLike = ".env") -> Config:
         manager_ai_console=_bool("MANAGER_AI_CONSOLE", True),
         manager_ai_web=_bool("MANAGER_AI_WEB", True),
         tip4serv_channel_id=_int("TIP4SERV_CHANNEL_ID"),
+        tip4serv_nuke_channel_id=_int("TIP4SERV_NUKE_CHANNEL_ID"),
+        tip4serv_nuke_credits=_credits("TIP4SERV_NUKE_CREDITS"),
         tip4serv_auto_approve=_bool("TIP4SERV_AUTO_APPROVE", True),
         tip4serv_name_match=_bool("TIP4SERV_NAME_MATCH", True),
         paypal_client_id=_get("PAYPAL_CLIENT_ID"),

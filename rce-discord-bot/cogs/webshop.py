@@ -167,7 +167,7 @@ class WebShop(commands.Cog):
     # ------------------------------------------------------------ Gift cards
 
     def create_gift_cards(self, amount: float, count: int, by: str, *, days: int = 0, note: str = "",
-                          order_id: int | None = None) -> list[str]:
+                          order_id: int | None = None, owner_id: int | None = None) -> list[str]:
         amount = round(float(amount), 2)
         if not 0 < amount <= 10_000:
             raise CheckoutError("The value must be between 0.01 and 10 000.")
@@ -178,7 +178,7 @@ class WebShop(commands.Cog):
         for _ in range(count):
             code = new_code()
             self.bot.db.add_gift_card(code, amount, self.currency, by, note=note.strip()[:200] or None,
-                                      expires_at=expires, order_id=order_id)
+                                      expires_at=expires, order_id=order_id, owner_id=owner_id)
             codes.append(code)
         return codes
 

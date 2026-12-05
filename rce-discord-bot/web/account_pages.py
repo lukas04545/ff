@@ -122,6 +122,12 @@ def account_page(site, shop, accounts, base: str, user_id: int, name: str, *, er
             + f'<div class="card"><div class="kit-head"><div>Logged in as <b>{esc(name)}</b></div>'
             f'<form method="post" action="{base}/account/logout"><button class="ghost" type="submit">Log out'
             '</button></form></div></div>')
+    credit = shop.bot.db.owned_gift_cards(user_id) if shop is not None else []
+    if credit:                                 # store credit of this account (e.g. Tip4Serv nukes) – only shown here
+        rows = "".join(f'<tr><td><code>{esc(c["code"])}</code></td>'
+                       f'<td class="r">{esc(shop.fmt(c["balance"]))}</td></tr>' for c in credit[:20])
+        head += (f'<div class="card"><h2>🎁 Your store credit</h2><table class="sum">{rows}</table>'
+                 '<p class="days">Enter a code as the gift card at checkout. Keep your codes private.</p></div>')
     store_hint = (' Buy one in the <a href="' + base + '/store">store</a> or build your own.') if shop is not None else ""
     body = head + ("".join(cards) if cards else '<div class="card"><p class="muted">You don\'t own any custom kits '
                    'yet.' + store_hint + '</p></div>')
