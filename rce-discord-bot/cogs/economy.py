@@ -19,6 +19,7 @@ import time
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import discord
@@ -42,6 +43,7 @@ STREAK_MAX = 7
 KILL_PAIR_COOLDOWN = 600
 COLOUR = discord.Colour(0xE0A23B)
 NUKE_MONTHS = 12                 # /nukes top: months you can look back
+NUKE_IMAGE = Path(__file__).resolve().parent.parent / "assets" / "nuke_leaderboard.jpg"
 
 
 def month_bounds(key: str | None = None, now: float | None = None) -> tuple[str, int, int]:
@@ -507,29 +509,53 @@ class Economy(commands.Cog):
         rows = self.bot.db.nuke_month(start, end, exclude=(me,) if me else ())
         return key, [{**r, "entries": entries(r["spent"], per)} for r in rows]
 
+    def nuke_file(self) -> discord.File | None:
+        """The leaderboard's picture (assets/nuke_leaderboard.jpg) – sent with the message, shown in the embed."""
+        return discord.File(NUKE_IMAGE, filename=NUKE_IMAGE.name) if NUKE_IMAGE.is_file() else None
+
     def nuke_embed(self, month: str | None = None, *, size: int = 10, viewer: int | None = None) -> discord.Embed:
         key, rows = self.nuke_rows(month)
+        _, _, ends = month_bounds(key)
         per = float(getattr(self.bot.config, "nuke_entry_amount", 5.0) or 0)
+        plural = lambda n, one, many: f"{n:,} {one if n == 1 else many}".replace(",", " ")      # noqa: E731
 
-        def line(i: int, r: dict) -> str:
-            place = ["🥇", "🥈", "🥉"][i] if i < 3 else f"`{i + 1}.`"
-            text = f"{place} <@{r['user_id']}> – 💣 **{r['nukes']}** nuke{'s' if r['nukes'] != 1 else ''}"
-            if per > 0:
-                text += f" · 🎟️ **{r['entries']}** entr{'ies' if r['entries'] != 1 else 'y'}"
-            return text
+        def score(r: dict) -> str:
+            text = f"💣 **{plural(r['nukes'], 'nuke', 'nukes')}**"
+            return text + (f" · 🎟️ {plural(r['entries'], 'entry', 'entries')}" if per > 0 else "")
 
-        lines = [line(i, r) for i, r in enumerate(rows[:size])]
+        podium = ("🥇", "🥈", "🥉")
+        lines = []
+        for i, r in enumerate(rows[:size]):
+            if i < 3:
+                lines.append(f"{podium[i]} <@{r['user_id']}>\n┗ {score(r)}")
+            else:
+                lines.append(f"`#{i + 1:>2}` <@{r['user_id']}> – {score(r)}")
         mine = next((i for i, r in enumerate(rows) if r["user_id"] == viewer), None) if viewer else None
         if mine is not None and mine >= size:
-            lines += ["…", line(mine, rows[mine])]
-        label = datetime.strptime(key, "%Y-%m").strftime("%B %Y")
-        embed = discord.Embed(title=f"💣 Nuke leaderboard – {label}", colour=discord.Colour.red(),
-                              description="\n".join(lines) or "No nukes dropped this month yet.")
-        footer = f"{sum(r['nukes'] for r in rows)} nukes dropped"
-        if per > 0:
-            footer += f" · 1 entry per {self.money(per)} spent on nukes"
-        embed.set_footer(text=footer)
+            lines += ["┈┈┈┈┈┈┈┈", f"`#{mine + 1:>2}` <@{viewer}> – {score(rows[mine])} *(you)*"]
+        label = datetime.strptime(key, "%Y-%m").strftime("%B %Y").upper()
+        live = time.time() < ends
+        head = f"### 📅 {label}\n" + (f"⏳ Resets <t:{ends}:R>" if live else "🏁 Final standings") + "\n\n"
+        board = "\n".join(lines) if lines else ("☁️ *The skies are quiet… no nukes dropped yet.*\n"
+                                                "Be the first – buy one in the web store! 💥")
+        embed = discord.Embed(title="☢️  NUKE LEADERBOARD  ☢️", colour=discord.Colour(0xFF5A1F),
+                              description=(head + board)[:4096])
+        if rows:
+            embed.add_field(name="💥 Nukes dropped", value=f"**{sum(r['nukes'] for r in rows):,}**".replace(",", " "))
+            if per > 0:
+                embed.add_field(name="🎟️ Entries", value=f"**{sum(r['entries'] for r in rows):,}**".replace(",", " "))
+            embed.add_field(name="👑 Top nuker", value=f"<@{rows[0]['user_id']}>")
+        if NUKE_IMAGE.is_file():
+            embed.set_image(url=f"attachment://{NUKE_IMAGE.name}")
+        footer = f"1 entry per {self.money(per)} spent on nukes · " if per > 0 else ""
+        embed.set_footer(text=footer + "Bot auto nukes don't count")
         return embed
+
+    async def send_nuke_board(self, send, embed: discord.Embed, **kw):
+        """Sends the board with its picture (send = channel.send / response.send_message)."""
+        file = self.nuke_file()
+        return await send(embed=embed, allowed_mentions=discord.AllowedMentions.none(),
+                          **({"file": file} if file else {}), **kw)
 
     async def _month_ac(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
         return [app_commands.Choice(name=datetime.strptime(m, "%Y-%m").strftime("%B %Y"), value=m)
@@ -545,7 +571,7 @@ class Economy(commands.Cog):
         except ValueError as exc:
             await interaction.response.send_message(str(exc), ephemeral=True)
             return
-        await interaction.response.send_message(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+        await self.send_nuke_board(interaction.response.send_message, embed)
 
     @points.command(name="history", description="Your last point changes.")
     @app_commands.describe(member="Member (admins only)")

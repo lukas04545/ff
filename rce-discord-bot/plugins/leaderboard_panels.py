@@ -36,7 +36,7 @@ class LeaderboardPanels(Plugin):
             eco = self.bot.get_cog("Economy")
             embed = eco.nuke_embed(size=size) if eco is not None else discord.Embed(
                 title="💣 Nuke leaderboard", description="Points & shop aren't loaded.")
-            embed.set_footer(text=f"{embed.footer.text or ''} · updates every {self.setting('minutes')} min")
+            embed.set_footer(text=f"{embed.footer.text or ''} · live · updated")
             embed.timestamp = discord.utils.utcnow()
             return embed
         lines = []
@@ -73,8 +73,14 @@ class LeaderboardPanels(Plugin):
                 keep.append(p)
                 continue
             try:
+                extra = {}
+                eco = self.bot.get_cog("Economy") if p["category"] == "nukes" else None
+                file = eco.nuke_file() if eco is not None else None
+                if file is not None:                 # the picture (also added to boards posted before it existed)
+                    extra["attachments"] = [file]
                 await channel.get_partial_message(p["message_id"]).edit(embed=self.embed(p["category"]),
-                                                                        allowed_mentions=discord.AllowedMentions.none())
+                                                                        allowed_mentions=discord.AllowedMentions.none(),
+                                                                        **extra)
                 keep.append(p)
                 edited += 1
             except discord.NotFound:
@@ -102,7 +108,12 @@ class LeaderboardPanels(Plugin):
         target = channel or interaction.channel
         await interaction.response.defer(ephemeral=True)
         try:
-            msg = await target.send(embed=self.embed(category.value), allowed_mentions=discord.AllowedMentions.none())
+            eco = self.bot.get_cog("Economy") if category.value == "nukes" else None
+            if eco is not None:                  # with its picture – edits keep the attachment
+                msg = await eco.send_nuke_board(target.send, self.embed(category.value))
+            else:
+                msg = await target.send(embed=self.embed(category.value),
+                                        allowed_mentions=discord.AllowedMentions.none())
         except discord.HTTPException as exc:
             await interaction.followup.send(f"⚠️ Couldn't post there: {exc}", ephemeral=True)
             return

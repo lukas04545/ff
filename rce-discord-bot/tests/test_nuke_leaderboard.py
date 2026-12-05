@@ -65,19 +65,24 @@ def test_leaderboard_counts_drops_and_paid_spend_per_month(eco, monkeypatch):  #
     assert [(r["user_id"], r["nukes"], r["entries"]) for r in cog.nuke_rows("2026-11")[1]] == [(7, 1, 20)]
 
     embed = cog.nuke_embed()
-    assert embed.title == "💣 Nuke leaderboard – December 2026"
-    first = embed.description.splitlines()[0]
-    assert first.startswith("🥇 <@7>") and "**3** nukes" in first and "**2** entries" in first
-    assert "**1** nuke ·" in embed.description and "**5** entries" in embed.description
-    assert "5 nukes dropped" in embed.footer.text and "1 entry per" in embed.footer.text
+    assert embed.title == "☢️  NUKE LEADERBOARD  ☢️"
+    d = embed.description
+    assert d.startswith("### 📅 DECEMBER 2026\n⏳ Resets <t:")
+    assert "🥇 <@7>\n┗ 💣 **3 nukes** · 🎟️ 2 entries" in d and "🥈 <@8>\n┗ 💣 **1 nuke** · 🎟️ 5 entries" in d
+    fields = {f.name: f.value for f in embed.fields}
+    assert fields == {"💥 Nukes dropped": "**5**", "🎟️ Entries": "**7**", "👑 Top nuker": "<@7>"}
+    assert embed.image.url == "attachment://nuke_leaderboard.jpg" and cog.nuke_file().filename == "nuke_leaderboard.jpg"
+    assert "1 entry per" in embed.footer.text
+    assert "🏁 Final standings" in cog.nuke_embed("2026-11").description
 
     small = cog.nuke_embed(size=1, viewer=9)         # the viewer's own place below the top
-    assert small.description.splitlines()[-2:] == ["…", "🥉 <@9> – 💣 **1** nuke · 🎟️ **0** entries"]
+    assert small.description.splitlines()[-1] == "`# 3` <@9> – 💣 **1 nuke** · 🎟️ 0 entries *(you)*"
 
     import dataclasses
     monkeypatch.setattr(eco.bot, "config", dataclasses.replace(eco.bot.config, nuke_entry_amount=0.0))
     plain = cog.nuke_embed()
     assert "entr" not in plain.description and "entry per" not in plain.footer.text
+    assert "🎟️ Entries" not in {f.name for f in plain.fields}
 
 
 def test_nukes_top_command_answers_and_rejects_bad_month(eco):  # noqa: F811
@@ -88,7 +93,7 @@ def test_nukes_top_command_answers_and_rejects_bad_month(eco):  # noqa: F811
         sent.append((args, kw))
     it = SimpleNamespace(user=SimpleNamespace(id=7), response=SimpleNamespace(send_message=send_message))
     asyncio.run(eco.cog.nukes_top.callback(eco.cog, it))
-    assert sent[0][1]["embed"].description.startswith("🥇 <@7>")
+    assert "🥇 <@7>" in sent[0][1]["embed"].description and sent[0][1]["file"].filename == "nuke_leaderboard.jpg"
     assert sent[0][1]["allowed_mentions"].users is False
     asyncio.run(eco.cog.nukes_top.callback(eco.cog, it, "soon"))
     assert "YYYY-MM" in sent[1][0][0] and sent[1][1]["ephemeral"]
@@ -104,8 +109,8 @@ def test_live_panel_has_a_nukes_category(eco):  # noqa: F811
     panel.bot = eco.bot
     panel.setting = {"size": 10, "minutes": 5}.get
     embed = panel.embed("nukes")
-    assert embed.title.startswith("💣 Nuke leaderboard") and "<@8>" in embed.description
-    assert "updates every 5 min" in embed.footer.text
+    assert "NUKE LEADERBOARD" in embed.title and "<@8>" in embed.description
+    assert "live · updated" in embed.footer.text
 
 
 def test_nuke_panels_refresh_when_a_nuke_drops(eco):  # noqa: F811
@@ -127,7 +132,7 @@ def test_panel_refresh_only_touches_one_category(eco):  # noqa: F811
     class Channel:
         def get_partial_message(self, mid):
             async def edit(**kw):
-                edited.append(mid)
+                edited.append((mid, [a.filename for a in kw.get("attachments", [])]))
             return SimpleNamespace(edit=edit)
     panel = LeaderboardPanels.__new__(LeaderboardPanels)
     panel.bot = SimpleNamespace(get_channel=lambda cid: Channel(), get_cog=eco.bot.get_cog, db=eco.db,
@@ -136,5 +141,5 @@ def test_panel_refresh_only_touches_one_category(eco):  # noqa: F811
     store = {"panels": [{"channel_id": 1, "message_id": 10, "category": "points"},
                         {"channel_id": 1, "message_id": 11, "category": "nukes"}]}
     panel.data = SimpleNamespace(get=lambda k, d=None: store.get(k, d), set=store.__setitem__)
-    assert asyncio.run(panel.refresh(only="nukes")) == 1 and edited == [11]
+    assert asyncio.run(panel.refresh(only="nukes")) == 1 and edited == [(11, ["nuke_leaderboard.jpg"])]
     assert len(store["panels"]) == 2
