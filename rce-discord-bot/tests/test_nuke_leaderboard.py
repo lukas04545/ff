@@ -106,3 +106,35 @@ def test_live_panel_has_a_nukes_category(eco):  # noqa: F811
     embed = panel.embed("nukes")
     assert embed.title.startswith("💣 Nuke leaderboard") and "<@8>" in embed.description
     assert "updates every 5 min" in embed.footer.text
+
+
+def test_nuke_panels_refresh_when_a_nuke_drops(eco):  # noqa: F811
+    from tests.test_economy import NukeChannel
+    calls = []
+
+    class Panels:
+        async def refresh(self, only=None):
+            calls.append(only)
+    eco.bot.plugins = SimpleNamespace(running={"leaderboard_panels": Panels()}.get)
+    asyncio.run(eco.cog.drop_nuke(7, "💣 Nuke", 100, 0, NukeChannel()))
+    assert calls == ["nukes"]
+
+
+def test_panel_refresh_only_touches_one_category(eco):  # noqa: F811
+    from plugins.leaderboard_panels import LeaderboardPanels
+    edited = []
+
+    class Channel:
+        def get_partial_message(self, mid):
+            async def edit(**kw):
+                edited.append(mid)
+            return SimpleNamespace(edit=edit)
+    panel = LeaderboardPanels.__new__(LeaderboardPanels)
+    panel.bot = SimpleNamespace(get_channel=lambda cid: Channel(), get_cog=eco.bot.get_cog, db=eco.db,
+                                config=eco.bot.config)
+    panel.setting = {"size": 10, "minutes": 5}.get
+    store = {"panels": [{"channel_id": 1, "message_id": 10, "category": "points"},
+                        {"channel_id": 1, "message_id": 11, "category": "nukes"}]}
+    panel.data = SimpleNamespace(get=lambda k, d=None: store.get(k, d), set=store.__setitem__)
+    assert asyncio.run(panel.refresh(only="nukes")) == 1 and edited == [11]
+    assert len(store["panels"]) == 2

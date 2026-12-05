@@ -1650,7 +1650,8 @@ default – pick one of the last 12 months) and their **entries**: one per `NUKE
 nukes in the web store that month, rounded down (e.g. 12 spent = 2 entries). Only paid orders count – nukes free
 with the admin key count as drops but give no entries, and the bot's own auto nukes don't count at all. Set the
 amount on the 💣 Nukes card (0 = no entries column). A live version that resets every month:
-`/leaderboard-panel nukes` (plugin *Live leaderboards*).
+`/leaderboard-panel nukes` (plugin *Live leaderboards* – switch it on under Plugins first), which also
+updates right away every time a nuke drops.
 
 ### Player accounts & team slots (My account)
 
