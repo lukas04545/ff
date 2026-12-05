@@ -76,3 +76,21 @@ def test_stop_and_limits(loops):
 def test_prompt_says_obey_and_loop(loops):
     prompt = loops.cog._prompt()
     assert "don't refuse" in prompt and "run_console_loop" in prompt and '"{i}"' in prompt
+
+
+def test_prompt_has_the_command_list(loops):
+    m = loops
+    m.bot.config = replace(m.bot.config, item_give_template='inventory.giveto "{name}" "{item}" {amount} custom')
+    prompt = m.cog._prompt()
+    for cmd in ('server.printpos "{name}"', "entity.spawn {entity} {x},{y},{z}", "minicopter.entity",
+                'global.teleportpos ({x},{y},{z}) "{name}"', 'global.killplayer "{name}"', "zones.createcustomzone",
+                "relationshipmanager.teaminfoall", "kit givetoplayer", '{amount} custom', "banid", "env.time"):
+        assert cmd in prompt, cmd
+    msg = m.message("kill him")
+    r = asyncio.run(m.cog.run_tool("run_console_command", {"command": 'global.killplayer "Jones_Ewan"'}, msg))
+    assert r["ok"] and m.sent[-1] == 'global.killplayer "Jones_Ewan"'          # an admin order, with ✅
+    r = asyncio.run(m.cog.run_tool("run_console_command", {"command": "entity.deleteentity vendingmachine.deployed"},
+                                   msg))
+    assert not r["ok"] and "blocked" in r["error"]
+    m.bot.config = replace(m.bot.config, manager_ai_console=False)
+    assert "server.printpos" not in m.cog._prompt()

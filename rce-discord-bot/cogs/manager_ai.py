@@ -35,6 +35,7 @@ from rce import items as itemlist
 from rce import kits as kitparse
 from rce.rcon_client import RconError
 from support import emote_binds
+from support import console_commands
 from support import teleports as tp
 from support.deepseek import DeepSeekError
 from utils import is_admin, safe_md
@@ -60,8 +61,7 @@ MAX_LOOPS = 3                # loops running at once
 MAX_LOOP_SECONDS = 6 * 3600  # a loop ends after this long at the latest
 MAX_ITEMS_PER_CALL = 40
 # Words that would hurt the server if the AI ran them unasked (the console tool still always asks first)
-BLOCKED_CONSOLE = re.compile(r"\b(quit|restart|server\.stop|deleteentity|ent\s+kill|global\.killplayer|"
-                             r"server\.writecfg)\b", re.I)
+BLOCKED_CONSOLE = re.compile(r"\b(quit|restart|server\.stop|deleteentity|ent\s+kill|server\.writecfg)\b", re.I)
 
 SYSTEM = """You are {name}, the management assistant of the Rust Console Edition (Xbox/PlayStation) server
 "{server}". Only the server's admins talk to you, in a private staff channel. You manage the server for them with
@@ -137,10 +137,15 @@ CONSOLE_ON = """
   admin clearly wants that, and prefer the dedicated tools. The admin must confirm every command.
 - Repeating commands ("do it 15 times", "every 10 seconds for 5 minutes", "keep doing it"): ONE run_console_loop
   call – up to 5 commands per run (run in order), how many times (max 200) and the seconds between runs. The admin
-  confirms the whole loop once; it runs in the background with a ⏹ Stop button and its progress. "{i}" in a
+  confirms the whole loop once; it runs in the background with a ⏹ Stop button and its progress. "{{i}}" in a
   command is replaced by the run number. Never split a loop into many single commands or confirmations.
   "Stop" / "enough" = stop_console_loops; list_console_loops shows the running ones. "Again" after a loop = the same
-  loop again."""
+  loop again.
+- CONSOLE COMMANDS this server's bot uses (exact syntax – use these instead of guessing; {{…}} = fill in; player
+  names exactly as online_players shows them, in quotes):
+{commands}
+  Other Rust console commands may work too, but aren't confirmed for Console Edition: if you try one, read the
+  server's answer and tell the admin honestly whether it worked."""
 
 
 def _fn(name: str, description: str, properties: dict | None = None, required: list[str] | None = None) -> dict:
@@ -654,7 +659,8 @@ class ManagerAI(commands.Cog):
         cfg = self.bot.config
         extra = getattr(cfg, "manager_ai_instructions", "")
         return SYSTEM.format(name=self._name(), server=cfg.server_display_name or "the server",
-                             console=CONSOLE_ON if getattr(cfg, "manager_ai_console", True) else "",
+                             console=CONSOLE_ON.format(commands=console_commands.reference(cfg))
+                             if getattr(cfg, "manager_ai_console", True) else "",
                              web=WEB_ON if self._web() is not None else "",
                              extra=f"\n\nThe owner's own instructions (they take priority):\n{extra}" if extra else "")
 

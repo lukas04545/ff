@@ -1182,6 +1182,11 @@ and it does it with tools:
   stays (the automatic team-size/VIP sizing leaves it alone) until you set it back to automatic. Needs the Offline
   protection plugin on.
 - **Console** (`MANAGER_AI_CONSOLE`, on): for anything else it may run a Rust console command.
+- **Command list:** with the console on, it knows every console command the bot itself uses, with the exact syntax
+  (`support/console_commands.py`): player position (`server.printpos`), teleport (`global.teleportpos`), kill
+  (`global.killplayer`), items and kits (your own give/kit templates), spawning entities (`entity.spawn` with the
+  names that work, e.g. `minicopter.entity`), custom zones, teams, `env.time`, `say`, kick/ban/unban, server info
+  and more. Other commands it may try, and it tells you honestly whether the server took them.
 - **Loops:** "hurt Bob 15 times", "say the event starts every 30 seconds for 5 minutes" – up to 5 commands per run,
   up to 200 runs, 1–3600 seconds apart (`{i}` = the run number). The admin confirms the **whole loop once**; it
   runs in the background with its progress and a **⏹ Stop** button (any admin; or tell the AI "stop"). At most 3
