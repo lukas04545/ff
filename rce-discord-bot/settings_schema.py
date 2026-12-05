@@ -231,7 +231,9 @@ FIELDS: list[Field] = [
                "change shows up in the admin log as \"Web interface (Management AI)\"."),
     Field("MANAGER_AI_CONSOLE", "Management AI: may run console commands", "community", "bool",
           help="On (default): for things its other tools can't do it may run a Rust console command – only after "
-               "the admin clicks ✅ (server stop/kill/delete commands are always blocked). Off: kit tools only."),
+               "the admin clicks ✅ (server stop/kill/delete commands are always blocked). It can also repeat "
+               "commands in a loop (\"do it 15 times every 2 seconds\") – one ✅ for the whole loop, with a ⏹ "
+               "Stop button. Off: kit tools only."),
     Field("AI_MOD_CHANNEL_IDS", "AI moderation: channels", "community", "ids", pick="text_channel",
           help="The AI (DeepSeek, needs the API key) reads these channels, e.g. #general, and warns members who are "
                "clearly offensive (insults at someone, slurs, hate, threats, harassment) – swearing, banter and "
