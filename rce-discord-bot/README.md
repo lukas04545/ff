@@ -847,6 +847,7 @@ server itself is protected by your host (G-Portal) – the bot can't shield the 
 | `/link` | Everyone | Link your Discord account to your in-game player (verified via quick chat) |
 | `/customkit claim` | Members with an allowed role | Claim a custom kit to your own linked player (cooldown per player) |
 | `/customkit access`, `/customkit cooldown`, `/customkit reset-cooldown`, `/customkit link-player`, `/customkit unlink` | Admins | Who may claim, how often, reset cooldowns, link a member to a player (also offline), remove links |
+| `/linklog` | Admins | Which Discord account is linked to which in-game player, and the link log (private reply) |
 | `/ticket open`, `/ticket close` | everyone | Open a ticket or close your own ticket |
 | `/ticket ai`, `/ticket add` | Staff | Turn the AI on/off in a ticket, add a member |
 | `/ticket panel`, `/ticket ai-status`, `/ticket ai-test` | Admins | Post the ticket panel, show DeepSeek balance, test the AI |
@@ -1032,6 +1033,11 @@ Each member links their in-game player once; after that `/customkit claim` alway
   "link it anyway?" first (a typo would need an admin to undo). Each in-game player
   can be linked to only one Discord account, and changing the link needs an admin (`/customkit unlink`) –
   otherwise members could hop between friends' players to claim kits again (the cooldown counts per player).
+- **Link log:** every link, move and unlink is recorded with who did it and how (`/link`, `/link (offline)`,
+  quick chat check, `/customkit link-player`, the control panel …). Control panel → **Kits → 🔗 Linked players**
+  lists every Discord account with its in-game player (searchable, with a *How* column), and **📜 Link log** below
+  it shows the history (last 5000 entries). On Discord, admins use `/linklog` (optionally `member:` or
+  `player:`) – private reply, nobody is pinged.
   ⚠️ Nothing proves the player is really theirs. To make players prove it, turn on **Linking: also verify
   with quick chat in-game** (`LINK_VERIFY_QUICKCHAT`, Settings → Kits): after picking, they send two requested
   quick chat phrases in-game within 5 minutes – so with this on, linking needs the player online. Linked players of the abuse-protection *allowed roles* may spawn

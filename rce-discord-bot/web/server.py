@@ -608,6 +608,7 @@ class WebInterface:
         r.add_post("/api/linked-players", self.link_player)
         r.add_post("/api/linked-players/sync-nicknames", self.sync_nicknames)
         r.add_delete("/api/linked-players/{user_id:\\d+}", self.unlink_player)
+        r.add_get("/api/link-log", self.link_log)
         r.add_post("/api/custom-kits/{name}/items", self.add_custom_item)
         r.add_delete("/api/custom-kits/{name}/items/{item_id:\\d+}", self.remove_custom_item)
         r.add_post("/api/autokits", self.create_autokit)
@@ -3411,9 +3412,17 @@ autocomplete=new-password></label><button>Save and sign in</button></form>""")
             item_rows = self.bot.db.custom_kit_items(row["name"])
             custom.append({**dict(row), "items": [dict(i) for i in item_rows]})
         rules = [dict(r) for r in self.bot.db.kit_rules()]
-        linked = [{"user_id": str(r["user_id"]), "player": r["player"], "linked_at": r["linked_at"],
-                   "user": str(self.bot.get_user(r["user_id"]) or r["user_id"])}
-                  for r in self.bot.db.linked_players()]
+        how: dict[int, dict] = {}                                  # the newest link entry per account
+        for e in self.bot.db.link_log(limit=1000):
+            if e["action"] in ("linked", "moved") and e["user_id"] not in how:
+                how[e["user_id"]] = {"by": e["by"] or "", "via": e["via"] or "", "at": e["at"],
+                                     "name": e["user_name"] or ""}
+        linked = []
+        for r in self.bot.db.linked_players():
+            info = dict(how.get(int(r["user_id"]), {}))
+            name = info.pop("name", "")                            # the name the log kept, if the bot can't see them
+            linked.append({"user_id": str(r["user_id"]), "player": r["player"], "linked_at": r["linked_at"],
+                           "user": str(self.bot.get_user(r["user_id"]) or name or r["user_id"]), **info})
         return web.json_response({"ingame": ingame, "custom": custom, "rules": rules, "linked": linked,
                                   "history": [dict(r) for r in self.bot.db.kit_claim_history(limit=30)]})
 
@@ -3854,7 +3863,10 @@ autocomplete=new-password></label><button>Save and sign in</button></form>""")
                                f"{len(matches)} members are called {who} – use the Discord user ID.")
             user_id = matches[0].id
         try:
-            name, previous = cog.admin_link(user_id, str(body.get("player", "")), force=bool(body.get("force")))
+            member = self.bot.get_user(user_id)
+            name, previous = cog.admin_link(user_id, str(body.get("player", "")), force=bool(body.get("force")),
+                                            by=_current_user.get(), via="control panel",
+                                            user_name=str(member) if member else "")
         except ValueError as exc:
             raise ApiError(str(exc)) from None
         nick = await cog.set_member_nickname(user_id, name)
@@ -3877,8 +3889,20 @@ autocomplete=new-password></label><button>Save and sign in</button></form>""")
         self._audit(f"Set nicknames for linked players ({counts['changed']}/{counts['total']} changed)")
         return web.json_response({"ok": True, **counts})
 
+    async def link_log(self, request: web.Request) -> web.Response:
+        """Who linked / moved / unlinked which in-game player, when, how and by whom (newest first)."""
+        q = str(request.query.get("q", "")).strip()[:64]
+        rows = self.bot.db.link_log(limit=300, query=q or None)
+        return web.json_response({"log": [
+            {"at": r["at"], "action": r["action"], "user_id": str(r["user_id"]), "player": r["player"],
+             "user": str(self.bot.get_user(r["user_id"]) or r["user_name"] or r["user_id"]),
+             "by": r["by"] or "", "via": r["via"] or ""} for r in rows]})
+
     async def unlink_player(self, request: web.Request) -> web.Response:
-        player = self.bot.db.unlink_player(int(request.match_info["user_id"]))
+        uid = int(request.match_info["user_id"])
+        member = self.bot.get_user(uid)
+        player = self.bot.db.unlink_player(uid, by=_current_user.get(), via="control panel",
+                                           user_name=str(member) if member else "")
         if player is None:
             raise ApiError("Not linked.", 404)
         cog = self.bot.get_cog("CustomKits")

@@ -592,6 +592,7 @@ class Storage:
         stand-alone copy, or tests) they stay in the main database as before."""
         self._links = self._db                                   # default: the main database
         if links_path is None or links_path == main_path:
+            self._ensure_link_log()
             return
         links_path.parent.mkdir(parents=True, exist_ok=True)
         dbcrypt.ensure_state(links_path)
@@ -607,6 +608,7 @@ class Storage:
                )""")
         conn.commit()
         self._links = conn
+        self._ensure_link_log()
         # One-time merge: copy this server's own links (from the main database) into the shared store, keeping
         # whatever is already there. Every server does this once, so the shared store ends up with the union.
         try:
@@ -618,6 +620,51 @@ class Storage:
                 "INSERT OR IGNORE INTO linked_players (user_id, player, linked_at) VALUES (?, ?, ?)",
                 [(r["user_id"], r["player"], r["linked_at"]) for r in rows])
             self._links.commit()
+
+    def _ensure_link_log(self) -> None:
+        """Every link, move and unlink with who did it and how – next to the links, so all servers share it."""
+        self._links.execute(
+            """CREATE TABLE IF NOT EXISTS link_log (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   at INTEGER NOT NULL,
+                   action TEXT NOT NULL,              -- linked / unlinked / moved
+                   user_id INTEGER NOT NULL,
+                   user_name TEXT,                    -- the Discord name at that time
+                   player TEXT NOT NULL,
+                   by TEXT,                           -- "self" or the admin
+                   via TEXT                           -- /link, quick chat check, control panel …
+               )""")
+        self._links.execute("CREATE INDEX IF NOT EXISTS idx_link_log_user ON link_log (user_id)")
+        self._links.commit()
+
+    def log_link(self, action: str, user_id: int, player: str, *, by: str = "", via: str = "",
+                 user_name: str = "") -> None:
+        self._links.execute("INSERT INTO link_log (at, action, user_id, user_name, player, by, via) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            (int(time.time()), action, int(user_id), str(user_name)[:64] or None, str(player)[:64],
+                             str(by)[:64] or None, str(via)[:64] or None))
+        self._links.execute("DELETE FROM link_log WHERE id <= (SELECT MAX(id) FROM link_log) - 5000")   # keep 5 000
+        self._links.commit()
+
+    def link_log(self, *, limit: int = 100, user_id: int | None = None, player: str | None = None,
+                 query: str | None = None) -> list[sqlite3.Row]:
+        """Newest first. user_id / player: one account's or one player's history; query: part of a player name,
+        a Discord name or ID."""
+        sql, args = "SELECT * FROM link_log", []
+        if user_id is not None:
+            sql += " WHERE user_id = ?"
+            args.append(int(user_id))
+        elif player:
+            sql += " WHERE player = ? COLLATE NOCASE"
+            args.append(player)
+        elif query:
+            q = "%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            sql += (" WHERE player LIKE ? ESCAPE '\\' OR user_name LIKE ? ESCAPE '\\' "
+                    "OR CAST(user_id AS TEXT) LIKE ? ESCAPE '\\'")
+            args += [q, q, q]
+        sql += " ORDER BY id DESC LIMIT ?"
+        args.append(max(1, min(int(limit), 1000)))
+        return self._links.execute(sql, args).fetchall()
 
     def _ensure(self, name: str) -> None:
         self._db.execute("INSERT OR IGNORE INTO players (name) VALUES (?)", (name,))
@@ -1025,19 +1072,26 @@ class Storage:
         row = self._links.execute("SELECT user_id FROM linked_players WHERE player = ?", (player,)).fetchone()
         return int(row["user_id"]) if row else None
 
-    def link_player(self, user_id: int, player: str) -> bool:
-        """Links (or re-links) a Discord account to a player. False if the player belongs to someone else."""
+    def link_player(self, user_id: int, player: str, *, by: str = "", via: str = "", user_name: str = "",
+                    action: str = "linked") -> bool:
+        """Links (or re-links) a Discord account to a player. False if the player belongs to someone else.
+        A real change goes into the link log (by: "self" or the admin, via: how)."""
         owner = self.player_owner(player)
         if owner is not None and owner != user_id:
             return False
+        before = self.linked_player(user_id)
         self._links.execute("INSERT OR REPLACE INTO linked_players (user_id, player) VALUES (?, ?)", (user_id, player))
         self._links.commit()
+        if before != player:
+            self.log_link(action, user_id, player, by=by, via=via, user_name=user_name)
         return True
 
-    def unlink_player(self, user_id: int) -> str | None:
+    def unlink_player(self, user_id: int, *, by: str = "", via: str = "", user_name: str = "") -> str | None:
         player = self.linked_player(user_id)
         self._links.execute("DELETE FROM linked_players WHERE user_id = ?", (user_id,))
         self._links.commit()
+        if player is not None:
+            self.log_link("unlinked", user_id, player, by=by, via=via, user_name=user_name)
         return player
 
     def linked_players(self) -> list[sqlite3.Row]:

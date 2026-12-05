@@ -1077,7 +1077,9 @@ class CustomKits(commands.Cog):
         if pending.step < len(pending.phrases):
             return
         self._pending.pop(ev.player.lower(), None)
-        if not self.bot.db.link_player(pending.user_id, ev.player):
+        user = pending.interaction.user
+        if not self.bot.db.link_player(pending.user_id, ev.player, by="self", via="/link + quick chat check",
+                                       user_name=str(user)):
             text = f"⛔ **{safe_md(ev.player)}** was linked to another Discord account in the meantime."
         else:
             text = (f"✅ Verified! Your Discord account is now linked to **{safe_md(ev.player)}**. "
@@ -1194,13 +1196,14 @@ class CustomKits(commands.Cog):
             await reply(f"⛔ You are already linked to **{safe_md(current)}**. Ask an admin to unlink you first "
                         "(`/customkit unlink`).")
             return
-        if not self.bot.db.link_player(interaction.user.id, name):
+        online = any(n.lower() == name.lower() for n in self.bot.online_players)
+        if not self.bot.db.link_player(interaction.user.id, name, by="self",
+                                       via="/link" + ("" if online else " (offline)"), user_name=str(interaction.user)):
             await reply(f"⛔ **{safe_md(name)}** is already linked to another Discord account. If that's wrong, "
                         "ask an admin (`/customkit unlink`).")
             return
         await self.set_member_nickname(interaction.user.id, name, guild=interaction.guild)
         await self.update_linked_role(interaction.user.id, interaction.guild)
-        online = any(n.lower() == name.lower() for n in self.bot.online_players)
         feed = self.bot.feed(self.bot.config.admin_log_channel_id)
         if feed:
             feed.add_line(f"🔗 <@{interaction.user.id}> linked to in-game player **{safe_md(name)}**"
@@ -1234,7 +1237,8 @@ class CustomKits(commands.Cog):
             return
         await interaction.response.send_message("✅ Link panel posted.", ephemeral=True)
 
-    def admin_link(self, user_id: int, player: str, *, force: bool = False) -> tuple[str, int | None]:
+    def admin_link(self, user_id: int, player: str, *, force: bool = False, by: str = "admin",
+                   via: str = "", user_name: str = "") -> tuple[str, int | None]:
         """Admin: links a Discord account to an in-game player – the player doesn't have to be online.
         Returns (exact player name, previous owner moved away or None); raises ValueError with a readable message."""
         name = sanitize_player_name(player)
@@ -1250,8 +1254,9 @@ class CustomKits(commands.Cog):
             raise ValueError(f"{name} is already linked to another Discord account (<@{owner}>) – tick "
                              "\"move it\" to link it to this member instead.")
         if owner is not None:
-            self.bot.db.unlink_player(owner)
-        if not self.bot.db.link_player(user_id, name):
+            self.bot.db.unlink_player(owner, by=by, via=f"moved to Discord user {user_id}")
+        if not self.bot.db.link_player(user_id, name, by=by, via=via, user_name=user_name,
+                                       action="moved" if owner is not None else "linked"):
             raise ValueError(f"{name} is linked to another Discord account.")
         return name, owner
 
@@ -1264,7 +1269,8 @@ class CustomKits(commands.Cog):
     async def link_player_cmd(self, interaction: discord.Interaction, member: discord.Member, player: str,
                               move: bool = False) -> None:
         try:
-            name, previous = self.admin_link(member.id, player, force=move)
+            name, previous = self.admin_link(member.id, player, force=move, by=str(interaction.user),
+                                             via="/customkit link-player", user_name=str(member))
         except ValueError as exc:
             await interaction.response.send_message(f"⛔ {exc}", ephemeral=True,
                                                     allowed_mentions=discord.AllowedMentions.none())
@@ -1281,11 +1287,48 @@ class CustomKits(commands.Cog):
             + ("" if seen else "\n⚠️ This name hasn't been seen on the server yet – check the spelling."),
             ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
+    @app_commands.command(name="linklog",
+                          description="Admins: which Discord account is linked to which in-game player, and the log.")
+    @app_commands.describe(member="Show this member's link and its history",
+                           player="Show who this in-game player is linked to, and its history")
+    @app_commands.autocomplete(player=_player_ac)
+    @app_commands.guild_only()
+    @admin_only()
+    async def linklog(self, interaction: discord.Interaction, member: discord.Member | None = None,
+                      player: str | None = None) -> None:
+        db = self.bot.db
+        icon = {"linked": "🔗", "unlinked": "🔓", "moved": "↪️"}
+
+        def line(e) -> str:
+            by = "themselves" if e["by"] == "self" else (safe_md(e["by"]) if e["by"] else "?")
+            return (f"<t:{e['at']}:d> {icon.get(e['action'], '•')} <@{e['user_id']}> ↔ **{safe_md(e['player'])}** "
+                    f"– {e['action']} by {by}" + (f" ({safe_md(e['via'])})" if e["via"] else ""))
+        if member is not None:
+            current = db.linked_player(member.id)
+            head = (f"{member.mention} is linked to **{safe_md(current)}**." if current else
+                    f"{member.mention} isn't linked.")
+            events = db.link_log(limit=15, user_id=member.id)
+        elif player:
+            name = sanitize_player_name(player)
+            owner = db.player_owner(name)
+            head = (f"**{safe_md(name)}** is linked to <@{owner}> (`{owner}`)." if owner else
+                    f"**{safe_md(name)}** isn't linked to anyone.")
+            events = db.link_log(limit=15, player=name)
+        else:
+            head = f"**{len(db.linked_players())}** Discord accounts are linked. Latest changes:"
+            events = db.link_log(limit=15)
+        text = head + "\n" + ("\n".join(line(e) for e in events) if events else "_Nothing in the log yet._")
+        if member is None and not player:
+            text += "\nThe full list (searchable): control panel → Kits → 🔗 Linked players."
+        await interaction.response.send_message(text[:1990], ephemeral=True,
+                                                allowed_mentions=discord.AllowedMentions.none())
+
     @customkit.command(name="unlink", description="Removes the link between a member and their in-game player.")
     @app_commands.describe(member="Discord member")
     @admin_only()
     async def unlink(self, interaction: discord.Interaction, member: discord.Member) -> None:
-        player = self.bot.db.unlink_player(member.id)
+        player = self.bot.db.unlink_player(member.id, by=str(interaction.user), via="/customkit unlink",
+                                           user_name=str(member))
         if player is None:
             await interaction.response.send_message(f"{member.mention} is not linked.", ephemeral=True,
                                                     allowed_mentions=discord.AllowedMentions.none())

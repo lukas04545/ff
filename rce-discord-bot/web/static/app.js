@@ -2360,11 +2360,37 @@ function claimSettings(kit, opts, reload) {
       } })));
 }
 
-// Discord accounts linked to in-game players – needed for /customkit claim
+// Discord accounts linked to in-game players – needed for /customkit claim – and the link log (who, when, how)
+function linkHow(r) {
+  if (!r.via && !r.by) return "";
+  return r.by === "self" ? `themselves · ${r.via}` : `${r.by || "admin"} · ${r.via}`;
+}
+
 function linkedPlayersCard(data, reload) {
   const rows = data.linked || [];
+  const search = h("input", { type: "search", placeholder: "Search an in-game name, Discord name or ID", maxlength: 64, style: "max-width:22rem" });
+  const body = h("tbody");
+  const count = h("span", { class: "muted" });
+  const draw = () => {
+    const q = search.value.trim().toLowerCase();
+    const shown = rows.filter((r) => !q || [r.player, r.user, r.user_id].some((v) => String(v).toLowerCase().includes(q)));
+    count.textContent = q ? `${shown.length} of ${rows.length}` : "";
+    body.replaceChildren(...shown.map((r) => h("tr", {},
+      h("td", {}, h("b", { text: r.player })),
+      h("td", {}, r.user, h("div", { class: "muted", style: "font-size:.8rem", text: r.user_id })),
+      h("td", { class: "muted", text: r.at ? new Date(r.at * 1000).toLocaleString() : r.linked_at }),
+      h("td", { class: "muted", text: linkHow(r) || "–" }),
+      h("td", {}, h("button", { class: "small danger", text: "Unlink", onclick: async () => {
+        if (!confirm(`Unlink ${r.player} from ${r.user}?`)) return;
+        await act(() => api(`/api/linked-players/${r.user_id}`, { method: "DELETE" }), "Unlinked");
+        reload();
+      } })))));
+    if (!shown.length) body.append(h("tr", {}, h("td", { colspan: 5, class: "muted", text: "No link matches." })));
+  };
+  search.addEventListener("input", draw);
+  draw();
   return h("div", { class: "card" }, h("h2", { text: `🔗 Linked players (${rows.length})` }),
-    h("p", { class: "muted", text: "Members link themselves with /link (dropdown of online players; optional quick chat check in Settings → Kits). Links are shared across all your servers. Custom kit claims only go to the linked player." }),
+    h("p", { class: "muted", text: "Which Discord account is linked to which in-game player. Members link themselves with /link (also while offline; optional quick chat check in Settings → Kits). Links are shared across all your servers. Custom kit claims only go to the linked player. On Discord: /linklog." }),
     adminLinkForm(reload),
     rows.length ? h("div", { class: "row", style: "margin:0 0 .75rem" },
       h("button", { class: "small", text: "📝 Set nicknames to in-game names", onclick: async (ev) => {
@@ -2375,15 +2401,38 @@ function linkedPlayersCard(data, reload) {
         if (r) toast(`Nicknames: ${r.changed} changed, ${r.already} already set${r["no-permission"] ? `, ${r["no-permission"]} not allowed (owner / higher role)` : ""}${r["not-in-server"] ? `, ${r["not-in-server"]} not in the server` : ""}${r.error ? `, ${r.error} failed` : ""} of ${r.total}.`, r["no-permission"] || r.error);
       } }),
       h("span", { class: "muted", style: "font-size:.85rem", text: "Applies to everyone already linked. New links set the nickname automatically (Settings → Kits)." })) : null,
+    rows.length ? h("div", { class: "row", style: "margin:0 0 .5rem" }, search, count) : null,
     rows.length ? h("div", { class: "table-wrap" }, h("table", {},
-      h("thead", {}, h("tr", {}, ["In-game player", "Discord", "Linked", ""].map((t) => h("th", { text: t })))),
-      h("tbody", {}, rows.map((r) => h("tr", {},
-        h("td", { text: r.player }), h("td", { text: r.user }), h("td", { class: "muted", text: r.linked_at }),
-        h("td", {}, h("button", { class: "small danger", text: "Unlink", onclick: async () => {
-          if (!confirm(`Unlink ${r.player} from ${r.user}?`)) return;
-          await act(() => api(`/api/linked-players/${r.user_id}`, { method: "DELETE" }), "Unlinked");
-          reload();
-        } }))))))) : h("p", { class: "muted", text: "Nobody linked yet." }));
+      h("thead", {}, h("tr", {}, ["In-game player", "Discord", "Linked", "How", ""].map((t) => h("th", { text: t })))),
+      body)) : h("p", { class: "muted", text: "Nobody linked yet." }),
+    linkLogBox());
+}
+
+// Every link, move and unlink – newest first, searchable
+function linkLogBox() {
+  const search = h("input", { type: "search", placeholder: "Search the log (in-game name, Discord name or ID)", maxlength: 64, style: "max-width:22rem" });
+  const list = h("div", { class: "muted", text: "Loading …" });
+  const icon = { linked: "🔗", unlinked: "🔓", moved: "↪️" };
+  let timer = null;
+  const load = async () => {
+    const r = await api("/api/link-log" + (search.value.trim() ? "?q=" + encodeURIComponent(search.value.trim()) : "")).catch(() => null);
+    if (!r) { list.textContent = "The log couldn't be loaded."; return; }
+    list.className = "";
+    list.replaceChildren(r.log.length ? h("div", { class: "table-wrap" }, h("table", {},
+      h("thead", {}, h("tr", {}, ["When", "", "Discord", "In-game player", "By", "How"].map((t) => h("th", { text: t })))),
+      h("tbody", {}, r.log.map((e) => h("tr", {},
+        h("td", { class: "muted", text: new Date(e.at * 1000).toLocaleString() }),
+        h("td", { title: e.action, text: `${icon[e.action] || "•"} ${e.action}` }),
+        h("td", {}, e.user, h("div", { class: "muted", style: "font-size:.8rem", text: e.user_id })),
+        h("td", {}, h("b", { text: e.player })),
+        h("td", { text: e.by === "self" ? "the member" : (e.by || "–") }),
+        h("td", { class: "muted", text: e.via || "–" })))))) : h("p", { class: "muted", text: search.value.trim() ? "Nothing in the log matches." : "Nothing logged yet – links made from now on show up here." }));
+  };
+  search.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(load, 300); });
+  const box = h("details", { style: "margin-top:1rem" }, h("summary", { text: "📜 Link log – every link, move and unlink" }),
+    h("div", { class: "row", style: "margin:.6rem 0" }, search), list);
+  box.addEventListener("toggle", () => { if (box.open && list.textContent === "Loading …") load(); });
+  return box;
 }
 
 // Admins link a member to a player directly – the player doesn't have to be online
