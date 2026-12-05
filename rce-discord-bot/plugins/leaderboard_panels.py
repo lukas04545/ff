@@ -1,6 +1,6 @@
 """Live leaderboard panels: a leaderboard message that keeps itself up to date (edited every few minutes).
 
-/leaderboard-panel <category> [channel]   posts one (kills, K/D, playtime, deaths, points, clans) – delete the
+/leaderboard-panel <category> [channel]   posts one (kills, K/D, playtime, deaths, points, clans, nukes) – delete the
                                           message to stop it.
 """
 from __future__ import annotations
@@ -14,13 +14,14 @@ from utils import admin_only, format_duration, safe_md
 
 MEDALS = ("🥇", "🥈", "🥉")
 CATEGORIES = {"kills": "Kills", "kd": "K/D", "playtime": "Playtime", "deaths": "Deaths", "points": "Points",
-              "clans": "Clans"}
+              "clans": "Clans", "nukes": "Nukes (this month)"}
 
 
 class LeaderboardPanels(Plugin):
     NAME = "Live leaderboards"
     ICON = "🏆"
-    DESCRIPTION = "Leaderboard messages that update themselves – kills, K/D, playtime, deaths, points or clans."
+    DESCRIPTION = ("Leaderboard messages that update themselves – kills, K/D, playtime, deaths, points, clans or "
+                   "this month's nukes.")
     SETTINGS = (
         Setting("minutes", "Update every … minutes", "int", 5, min=1, max=120),
         Setting("size", "Places shown", "int", 10, min=3, max=25),
@@ -31,6 +32,13 @@ class LeaderboardPanels(Plugin):
 
     def embed(self, category: str) -> discord.Embed:
         size = self.setting("size")
+        if category == "nukes":                # this month's nuke leaderboard (cogs/economy.py) – resets each month
+            eco = self.bot.get_cog("Economy")
+            embed = eco.nuke_embed(size=size) if eco is not None else discord.Embed(
+                title="💣 Nuke leaderboard", description="Points & shop aren't loaded.")
+            embed.set_footer(text=f"{embed.footer.text or ''} · updates every {self.setting('minutes')} min")
+            embed.timestamp = discord.utils.utcnow()
+            return embed
         lines = []
         if category == "points":
             rows = self.bot.db.top_wallets(size)

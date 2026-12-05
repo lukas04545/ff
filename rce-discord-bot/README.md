@@ -860,6 +860,7 @@ server itself is protected by your host (G-Portal) – the bot can't shield the 
 | `/daily` | Members with a linked player | Collect daily points (more for days in a row) |
 | `/shop list`, `/shop buy <item>` | everyone | See the shop and buy with your points – delivered in-game to your linked player |
 | `/points balance`, `/points top`, `/points history` | everyone | Your balance, the top 10, your last point changes |
+| `/nukes top [month]` | everyone | Who dropped the most nukes this month, with their entries (1 per 5 spent on nukes) |
 | `/points give`, `/points take` | Admins | Give or take points |
 | `/giftcard create`, `/giftcard list`, `/giftcard disable` | Owners (server owner, Administrator, `ADMIN_USER_IDS`) | Create web store gift cards (codes are only shown to you), see their balances, disable one |
 | `/giftcard check` | everyone | How much is left on a gift card |
@@ -1644,6 +1645,13 @@ saved in `.env` as `STORE_NUKE_PRICE`, `STORE_NUKE_POINTS`, `STORE_NUKE_CLAIMS`,
 name like for kits. If the drop can't be posted (e.g. no channel), the order shows as failed and staff click
 Retry (Store → Orders). Needs points & shop on.
 
+**Nuke leaderboard:** `/nukes top [month]` shows who dropped the most nukes in a calendar month (UTC, this month by
+default – pick one of the last 12 months) and their **entries**: one per `NUKE_ENTRY_AMOUNT` (default 5) spent on
+nukes in the web store that month, rounded down (e.g. 12 spent = 2 entries). Only paid orders count – nukes free
+with the admin key count as drops but give no entries, and the bot's own auto nukes don't count at all. Set the
+amount on the 💣 Nukes card (0 = no entries column). A live version that resets every month:
+`/leaderboard-panel nukes` (plugin *Live leaderboards*).
+
 ### Player accounts & team slots (My account)
 
 Players can log in on the website to manage their **own** custom kits (the ones they bought): **your web link +
@@ -1725,7 +1733,7 @@ Discord Developer Portal and the panel follows (it's served by the bot at `/img/
 | 🏅 **Challenges** | Daily (default 3) and weekly (2) challenges, the same for everyone, picked from: PvP kills, playtime, kill streaks without dying, animals/NPCs, days joined. Tracked automatically; rewards in points (linked players get them right away, others when they link – `/challenges` collects them). Completions announced in game (and optionally a channel). | off |
 | ⏰ **Auto events & timed commands** | A schedule of console commands, one per line: `WHEN \| NAME \| COMMANDS \| ANNOUNCEMENT` – `every 90m`, `every 2h` or daily times `18:00`/`12:00,20:00` (wipe time zone), several commands separated by `;;`. With an announcement it's an **event** (said in game + channel, warning N minutes before); without, a silent **timed command** (e.g. `every 30m \| Save \| server.save`). `/events list`, admins `/events run`. Put in the commands your server accepts (airdrop/heli/cargo commands differ by server). | off |
 | 🌀 **Zones & portals** | Admins: `/zone create name radius pvp building_damage message` at **their in-game position** – a custom zone (Custom zones guide commands, editable) with a coloured ring and an enter message, e.g. a safe trade zone; `/zone delete`, `/zone list`. **Safe zones you can't raid from:** `/zone safe name radius [ring]` makes a zone with no PvP and no damage to bases **plus a no-build ring around it** (default 80 m, setting) – no base can stand close enough to be raided from inside the safe zone (the ring uses `zones.editcustomzone … allowbuilding 0`, an editable setting; test it once on your server). **Portals:** `/portal create name` (entry = your spot), `/portal exit name` (exit = your spot); players standing at an entry who use the portal emote (default *Go, go, go!*) are teleported to the exit (cooldown). | off |
-| 🏆 **Live leaderboards** | `/leaderboard-panel category [channel]` posts a leaderboard that **updates itself** every N minutes (kills, K/D, playtime, deaths, points, clans). Delete the message to stop it. | off |
+| 🏆 **Live leaderboards** | `/leaderboard-panel category [channel]` posts a leaderboard that **updates itself** every N minutes (kills, K/D, playtime, deaths, points, clans, this month's nukes). Delete the message to stop it. | off |
 | 🚨 **Raid alerts** | Console Edition doesn't log raids by itself and can't run plugins or Rust+, so this alerts on **console lines that match your patterns** (regular expressions, `(?P<player>…)`/`(?P<team>…)` say whom – the player and their in-game team). `/raidalerts scan` shows recent lines with watch words (destroyed, explosive, rocket, c4 …) to build patterns from. Players opt in with `/raidalerts on` (linked) and get a **DM**; optional channel. | off |
 | 🎁 **Starter kit** | A name the bot has never seen gets a welcome message in-game and a one-time kit. | on (choose the kit) |
 | 🌱 **Low-pop bonus** | While fewer than *N* players are online, playtime points are multiplied – pays people to seed the server. | on |

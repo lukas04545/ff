@@ -363,6 +363,9 @@ FIELDS: list[Field] = [
           help="The first … members to press Claim. 0 = everyone on the Discord."),
     Field("STORE_NUKE_CHANNEL_ID", "💣 Nuke channel", "nukes", "id", pick="text_channel",
           help="Where bought nukes drop. Empty = the Discord server's system channel."),
+    Field("NUKE_ENTRY_AMOUNT", "💣 Nuke leaderboard: 1 entry per … spent", "nukes", placeholder="5",
+          help="/nukes top shows who dropped the most nukes this month and their entries: one per this much "
+               "spent on nukes in the web store (admin key nukes don't count). 0 = no entries column."),
     Field("STORE_CHANNEL_ID", "Store purchase log channel", "store", "id", pick="text_channel",
           help="Every web store purchase and problem is posted here. Empty = admin log."),
     # Tip4Serv store (custom kit purchases)
