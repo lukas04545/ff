@@ -96,6 +96,46 @@ class LinkPlayerSelect(discord.ui.Select):
         await self.cog.start_link(interaction, self.values[0], edit=True)
 
 
+class LinkNameModal(discord.ui.Modal, title="Link your in-game player"):
+    """Type the in-game name – works when the player isn't online (or not in the list)."""
+    name = discord.ui.TextInput(label="Your in-game name (Gamertag / PSN name)", min_length=1, max_length=64)
+
+    def __init__(self, cog: "CustomKits") -> None:
+        super().__init__()
+        self.cog = cog
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        await self.cog.start_link(interaction, str(self.name.value))
+
+
+class LinkTypeButton(discord.ui.Button):
+    def __init__(self, cog: "CustomKits") -> None:
+        super().__init__(label="Type my name", emoji="⌨️", style=discord.ButtonStyle.secondary)
+        self.cog = cog
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_modal(LinkNameModal(self.cog))
+
+
+class LinkConfirmView(discord.ui.View):
+    """A name the server has never seen: link only after "yes, that's me" (a typo would need an admin to undo)."""
+
+    def __init__(self, cog: "CustomKits", user_id: int, name: str) -> None:
+        super().__init__(timeout=300)
+        self.cog, self.user_id, self.name = cog, user_id, name
+
+    @discord.ui.button(label="Yes, link this name", emoji="✅", style=discord.ButtonStyle.success)
+    async def yes(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
+        if interaction.user.id != self.user_id:
+            await interaction.response.send_message("That isn't your link.", ephemeral=True)
+            return
+        await self.cog.finish_link(interaction, self.name, edit=True)
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    async def no(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
+        await interaction.response.edit_message(content="Cancelled – nothing was linked.", view=None)
+
+
 class LinkPanelView(discord.ui.View):
     """Persistent "Link my player" button (posted with /customkit link-panel)."""
 
@@ -1065,21 +1105,28 @@ class CustomKits(commands.Cog):
                 "(`/customkit unlink`).", ephemeral=True)
             return
         names = self._linkable(interaction.user.id)
-        if not names:
-            await interaction.response.send_message(
-                "🎮 Nobody who can be linked is online right now. Join the game first, then try again.",
-                ephemeral=True)
-            return
         view = discord.ui.View(timeout=300)
-        view.add_item(LinkPlayerSelect(self, names[:25]))
-        more = (f"\nOnly the first 25 of {len(names)} online players are listed – not there? Use "
-                "`/link player:<your name>`." if len(names) > 25 else "")
+        if names:
+            view.add_item(LinkPlayerSelect(self, names[:25]))
+        if not self.bot.config.link_verify_quickchat:            # offline linking: type the name
+            view.add_item(LinkTypeButton(self))
+        elif not names:
+            await interaction.response.send_message(
+                "🎮 Nobody who can be linked is online right now. Join the game first (linking is checked with "
+                "quick chats in-game), then try again.", ephemeral=True)
+            return
+        if names:
+            text = ("🔗 Pick **your** in-game player from the players online"
+                    + (" – or press **Type my name** if you're not in the game right now" if
+                       not self.bot.config.link_verify_quickchat else "") + ".")
+        else:
+            text = "🔗 Press **Type my name** and enter your in-game name – you don't have to be online."
         await interaction.response.send_message(
-            "🔗 Pick **your** in-game player (you must be online). Choose carefully – changing it later needs "
-            f"an admin.{more}", view=view, ephemeral=True)
+            text + " Choose carefully – changing it later needs an admin.", view=view, ephemeral=True)
 
     async def start_link(self, interaction: discord.Interaction, player: str, *, edit: bool = False) -> None:
-        """Links the member to an online player (or starts the quick chat check if LINK_VERIFY_QUICKCHAT)."""
+        """Links the member to a player – online or not (a name never seen asks first). With LINK_VERIFY_QUICKCHAT
+        the player has to be online: the quick chat check happens in-game."""
         async def reply(text: str) -> None:
             if edit:
                 await interaction.response.edit_message(content=text, view=None)
@@ -1087,10 +1134,28 @@ class CustomKits(commands.Cog):
                 await interaction.response.send_message(text, ephemeral=True)
 
         name = sanitize_player_name(player)
-        online = next((n for n in self.bot.online_players if n.lower() == name.lower()), None)
-        if online is None:
-            await reply(f"🎮 **{safe_md(name)}** is not online right now. Join the game first, then link.")
+        if not name:
+            await reply("Enter your in-game name.")
             return
+        verify = self.bot.config.link_verify_quickchat
+        online = next((n for n in self.bot.online_players if n.lower() == name.lower()), None)
+        if online is None and verify:
+            await reply(f"🎮 **{safe_md(name)}** is not online right now. Join the game first, then link – this "
+                        "server checks the link with quick chats in-game.")
+            return
+        if online is None:                                       # offline: the spelling the server knows
+            known = next((n for n in self.bot.db.search_names(name, 25) if n.lower() == name.lower()), None)
+            online = known or name
+            if known is None and self.bot.db.player_owner(online) is None \
+                    and not self.bot.db.linked_player(interaction.user.id):
+                view = LinkConfirmView(self, interaction.user.id, online)
+                text = (f"❓ **{safe_md(online)}** hasn't played on this server yet (or it's spelled differently). "
+                        "Check the spelling – it has to match your Gamertag / PSN name exactly. Link it anyway?")
+                if edit:
+                    await interaction.response.edit_message(content=text, view=view)
+                else:
+                    await interaction.response.send_message(text, view=view, ephemeral=True)
+                return
         owner = self.bot.db.player_owner(online)
         if owner == interaction.user.id:
             await reply(f"✅ You are already linked to **{safe_md(online)}**.")
@@ -1099,23 +1164,8 @@ class CustomKits(commands.Cog):
             await reply(f"⛔ **{safe_md(online)}** is already linked to another Discord account. If that's wrong, "
                         "ask an admin (`/customkit unlink`).")
             return
-        verify = self.bot.config.link_verify_quickchat
-        current = self.bot.db.linked_player(interaction.user.id)
-        if current and not verify:   # no hopping between players (the kit cooldown counts per player)
-            await reply(f"⛔ You are already linked to **{safe_md(current)}**. Ask an admin to unlink you first "
-                        "(`/customkit unlink`).")
-            return
         if not verify:
-            if not self.bot.db.link_player(interaction.user.id, online):
-                await reply(f"⛔ **{safe_md(online)}** was linked to another Discord account in the meantime.")
-                return
-            await self.set_member_nickname(interaction.user.id, online, guild=interaction.guild)
-            await self.update_linked_role(interaction.user.id, interaction.guild)
-            feed = self.bot.feed(self.bot.config.admin_log_channel_id)
-            if feed:
-                feed.add_line(f"🔗 <@{interaction.user.id}> linked to in-game player **{safe_md(online)}**")
-            await reply(f"✅ Your Discord account is now linked to **{safe_md(online)}**. "
-                        "You can claim kits with `/customkit claim`.")
+            await self.finish_link(interaction, online, edit=edit)
             return
         phrases = self._verification_phrases()
         for key, other in list(self._pending.items()):  # one open verification per Discord account
@@ -1129,10 +1179,40 @@ class CustomKits(commands.Cog):
                     f"in-game, in this order, within {VERIFY_SECONDS // 60} minutes:\n{steps}\n"
                     "This message updates as soon as it worked.")
 
+    async def finish_link(self, interaction: discord.Interaction, name: str, *, edit: bool = False) -> None:
+        """Links the member to the player now (no in-game check) – online or not."""
+        async def reply(text: str) -> None:
+            if edit:
+                await interaction.response.edit_message(content=text, view=None)
+            else:
+                await interaction.response.send_message(text, ephemeral=True)
+        current = self.bot.db.linked_player(interaction.user.id)
+        if current and current.lower() == name.lower():
+            await reply(f"✅ You are already linked to **{safe_md(current)}**.")
+            return
+        if current:                  # no hopping between players (the kit cooldown counts per player)
+            await reply(f"⛔ You are already linked to **{safe_md(current)}**. Ask an admin to unlink you first "
+                        "(`/customkit unlink`).")
+            return
+        if not self.bot.db.link_player(interaction.user.id, name):
+            await reply(f"⛔ **{safe_md(name)}** is already linked to another Discord account. If that's wrong, "
+                        "ask an admin (`/customkit unlink`).")
+            return
+        await self.set_member_nickname(interaction.user.id, name, guild=interaction.guild)
+        await self.update_linked_role(interaction.user.id, interaction.guild)
+        online = any(n.lower() == name.lower() for n in self.bot.online_players)
+        feed = self.bot.feed(self.bot.config.admin_log_channel_id)
+        if feed:
+            feed.add_line(f"🔗 <@{interaction.user.id}> linked to in-game player **{safe_md(name)}**"
+                          + ("" if online else " (while offline)"))
+        await reply(f"✅ Your Discord account is now linked to **{safe_md(name)}**. "
+                    "You can claim kits with `/customkit claim`"
+                    + ("." if online else " – be in the game when you claim, the items are given to you there."))
+
     @app_commands.command(name="link",
                           description="Link your Discord account to your in-game player (kits, store, points …).")
     @app_commands.guild_only()
-    @app_commands.describe(player="Optional: your in-game name – leave empty to pick from a list of online players")
+    @app_commands.describe(player="Your in-game name (you don't have to be online) – empty = pick from the players online")
     @app_commands.autocomplete(player=_player_ac)
     async def link(self, interaction: discord.Interaction, player: str | None = None) -> None:
         if player:
@@ -1144,8 +1224,9 @@ class CustomKits(commands.Cog):
     @admin_only()
     async def link_panel(self, interaction: discord.Interaction) -> None:
         embed = discord.Embed(title="🔗 Link your in-game player", colour=discord.Colour.blurple(),
-                              description="Join the server, press the button and pick your in-game name from the "
-                                          "list. Linked players can claim their kits with `/customkit claim`.")
+                              description="Press the button and pick your in-game name from the players online – "
+                                          "or type it if you're not in the game right now. Linked players can claim "
+                                          "their kits with `/customkit claim`.")
         try:
             await interaction.channel.send(embed=embed, view=LinkPanelView(self))
         except discord.HTTPException as exc:

@@ -223,7 +223,71 @@ def test_link_with_dropdown_no_check(cog):
     cog.bot.online_players = {}
     nobody = FakeInteraction(8, [])
     asyncio.run(cog.link.callback(cog, nobody, None))
-    assert "Join the game first" in nobody.messages[-1]
+    assert "Type my name" in nobody.messages[-1] and "don't have to be online" in nobody.messages[-1]
+
+
+def test_link_while_offline(cog):
+    """Players can link without being in the game: a name the server has seen links right away, a new name asks."""
+    from cogs.custom_kits import LinkConfirmView, LinkNameModal, LinkTypeButton
+    db = cog.bot.db
+    cog.bot.online_players = {}
+    db._db.execute("INSERT INTO players (name, kills) VALUES ('KryvonTTV', 3)")
+    db._db.commit()
+    member = FakeInteraction(7, [55])
+    asyncio.run(cog.link.callback(cog, member, "kryvonttv"))               # any case: the server's spelling
+    assert db.linked_player(7) == "KryvonTTV" and "now linked to **KryvonTTV**" in member.messages[-1]
+    assert "be in the game when you claim" in member.messages[-1]
+
+    # a name never seen on the server: asks first, links only on "yes", only for the one who asked
+    other = FakeInteraction(8, [])
+    views = []
+
+    async def send(content=None, view=None, **kw):
+        other.messages.append(content)
+        views.append(view)
+    other.response.send_message = send
+    asyncio.run(cog.link.callback(cog, other, "Brand New Guy"))
+    assert db.linked_player(8) is None and "hasn't played on this server" in other.messages[-1]
+    confirm = views[-1]
+    assert isinstance(confirm, LinkConfirmView)
+    stranger = FakeInteraction(9, [])
+    asyncio.run(confirm.yes.callback(stranger))
+    assert db.linked_player(9) is None and "isn't your link" in stranger.messages[-1]
+    edits = []
+
+    async def edit_message(content=None, view="same", **kw):
+        edits.append(content)
+    other.response.edit_message = edit_message
+    asyncio.run(confirm.yes.callback(other))
+    assert db.linked_player(8) == "Brand New Guy" and "now linked" in edits[-1]
+
+    # taken names stay taken, offline or not
+    thief = FakeInteraction(10, [])
+    asyncio.run(cog.link.callback(cog, thief, "KryvonTTV"))
+    assert db.linked_player(10) is None and "already linked to another" in thief.messages[-1]
+
+    # the "Type my name" button opens a form; sending it links like /link player:
+    typer = FakeInteraction(11, [])
+    modals = []
+
+    async def send_modal(modal):
+        modals.append(modal)
+    typer.response.send_modal = send_modal
+    asyncio.run(LinkTypeButton(cog).callback(typer))
+    db._db.execute("INSERT INTO players (name) VALUES ('Typed_Name')")
+    db._db.commit()
+    modal = modals[-1]
+    assert isinstance(modal, LinkNameModal)
+    modal.name._value = "typed_name"
+    asyncio.run(modal.on_submit(typer))
+    assert db.linked_player(11) == "Typed_Name"
+
+    # with the in-game check switched on, being online is still needed (the check happens in game)
+    from dataclasses import replace
+    cog.bot.config = replace(cog.bot.config, link_verify_quickchat=True)
+    late = FakeInteraction(12, [])
+    asyncio.run(cog.link.callback(cog, late, "SomeoneOffline"))
+    assert db.linked_player(12) is None and "not online right now" in late.messages[-1]
 
 
 def test_admin_links_offline_player(cog):

@@ -952,7 +952,7 @@ Examples:
 
 **Role-locked autokits (e.g. a VIP spawn kit):** an autokit can require a Discord role. The game only
 knows the in-game name, so each player links it to their Discord account once with
-`/link` (pick their online player from a dropdown). On respawn the bot gives the kit
+`/link` (pick their player from a dropdown of the players online, or type the name – no need to be online). On respawn the bot gives the kit
 only if the linked Discord account has the role. Unlinked players and members without the role
 don't get it (for quick chat kits they get a short in-game hint). Role changes on Discord apply
 within 2 minutes. Works without the Server Members Intent. Also in the web interface: Kits →
@@ -1018,7 +1018,7 @@ Each member links their in-game player once; after that `/customkit claim` alway
 ```
 /customkit access kit:Eventkit role:@VIP                ← admins: allow a role (allow:False removes it)
 /customkit cooldown kit:Eventkit duration:12h           ← admins: 30m, 12h, 1d, 1d 12h, 0 = no cooldown
-/link player:YourGamertag                     ← members, once: be online in-game
+/link player:YourGamertag                     ← members, once (online or not)
 /customkit claim kit:Eventkit                           ← members: goes to the linked player
 /customkit reset-cooldown kit:Eventkit player:Name      ← admins: claim again right away (empty = everyone)
 /customkit link-player member:@Name player:<name>       ← admins: link a member directly – the player can be offline
@@ -1027,12 +1027,14 @@ Each member links their in-game player once; after that `/customkit claim` alway
 ```
 - **Linking with a dropdown:** `/link` (or the **🔗 Link my in-game player** button that
   `/customkit link-panel` posts in a channel) shows a dropdown of the online players; the member picks
-  theirs and is linked right away. They can also type it: `/link player:Name`. Each in-game player
+  theirs and is linked right away. **No need to be in the game:** `/link player:Name` or **⌨️ Type my name** links
+  an offline player too – a name the server has seen before links at once, a name it has never seen asks
+  "link it anyway?" first (a typo would need an admin to undo). Each in-game player
   can be linked to only one Discord account, and changing the link needs an admin (`/customkit unlink`) –
   otherwise members could hop between friends' players to claim kits again (the cooldown counts per player).
   ⚠️ Nothing proves the player is really theirs. To make players prove it, turn on **Linking: also verify
   with quick chat in-game** (`LINK_VERIFY_QUICKCHAT`, Settings → Kits): after picking, they send two requested
-  quick chat phrases in-game within 5 minutes. Linked players of the abuse-protection *allowed roles* may spawn
+  quick chat phrases in-game within 5 minutes – so with this on, linking needs the player online. Linked players of the abuse-protection *allowed roles* may spawn
   rockets/C4 – keep the *allowed in-game names* list for that if you leave the check off.
 - **Links are shared across all your servers.** Linking on one Rust server counts on every other server of
   the bot (they share one `linked_players.db` in the main server's `data/`). A single-server bot keeps them in
