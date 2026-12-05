@@ -2803,7 +2803,8 @@ views.tickets = async (main) => {
   const body = h("tbody");
   const detail = h("div");
   const ai = h("div", { class: "card" }, h("h2", { text: "🤖 AI (DeepSeek)" }), h("p", { class: "muted", text: "Loading …" }));
-  main.append(h("h1", { text: "Tickets" }), ai,
+  const orders = h("div", { class: "card" }, h("h2", { text: "🧾 Ticket AI orders" }), h("p", { class: "muted", text: "Loading …" }));
+  main.append(h("h1", { text: "Tickets" }), ai, orders,
     h("div", { class: "card" }, h("div", { class: "row", style: "margin-bottom:.5rem" }, h("h2", { text: "🎫 Tickets", style: "margin:0" }), filter),
       h("div", { class: "table-wrap" }, h("table", {},
         h("thead", {}, h("tr", {}, ["#", "Status", "Topic", "In-game name", "AI", "Staff", "Created (UTC)"].map((t) => h("th", { text: t })))),
@@ -2823,6 +2824,7 @@ views.tickets = async (main) => {
   };
   filter.addEventListener("change", load);
   every(10000, () => load().catch(() => {}));
+  ticketOrdersCard(orders);
 
   api("/api/ai").then((r) => {
     const kids = [h("h2", { text: "🤖 AI (DeepSeek)" })];
@@ -2840,6 +2842,44 @@ views.tickets = async (main) => {
     ai.replaceChildren(...kids);
   }).catch(() => {});
 };
+
+// The admins' orders for the ticket AI (given in the Ticket AI management chat on Discord)
+async function ticketOrdersCard(card) {
+  let r;
+  try { r = await api("/api/ticket-orders"); } catch (e) { card.remove(); return; }
+  const reload = () => ticketOrdersCard(card);
+  const intro = h("p", { class: "muted", text: (r.chat
+    ? "Give the ticket AI orders in plain words in the Ticket AI management chat on Discord: instructions it follows in every ticket, or store credit offers (a gift card for everyone who qualifies by their real purchases, once per Discord account – the bot posts the code in their ticket)."
+    : "Set a Ticket AI management chat channel (Settings → Tickets & AI) to give the ticket AI orders in plain words: instructions, or store credit offers for players who qualify by their real purchases.") });
+  const rows = r.orders.map((o) => {
+    const status = o.ended ? h("span", { class: "pill", text: "ended" }) : h("span", { class: "pill " + (o.on ? "ok" : ""), text: o.on ? "on" : "paused" });
+    const what = h("td", {}, h("div", { text: o.text }),
+      o.amount ? h("div", { class: "muted", text: `${o.amount} for players who ${o.who}` + (o.max_codes ? ` · max. ${o.max_codes} codes` : "") + (o.code_valid_days ? ` · codes valid ${o.code_valid_days} days` : "") }) : "",
+      o.recipients && o.recipients.length ? h("details", {}, h("summary", { class: "muted", text: `Given to ${o.codes_given}` }),
+        h("ul", {}, ...o.recipients.map((x) => h("li", { text: `${x.user} (${x.user_id}) · ${new Date(x.at * 1000).toLocaleString()}` + (x.ticket ? ` · ticket #${x.ticket}` : "") })))) : "");
+    return h("tr", {},
+      h("td", { text: "#" + o.id }),
+      h("td", { text: o.kind === "instruction" ? "📝 Instruction" : "🎁 Store credit" }),
+      what,
+      h("td", { text: o.amount ? String(o.codes_given) : "–" }),
+      h("td", {}, status),
+      h("td", { class: "muted", text: `${o.by} · ${o.created}` + (o.ends !== "–" ? ` · ends ${o.ends}` : "") }),
+      h("td", {}, h("div", { class: "row" },
+        o.ended ? "" : h("button", { text: o.on ? "Pause" : "Resume", onclick: async () => {
+          await act(() => api(`/api/ticket-orders/${o.id}`, { method: "PUT", body: { enabled: !o.on } }), o.on ? "Paused" : "Resumed");
+          reload();
+        } }),
+        h("button", { class: "danger", text: "Delete", onclick: async () => {
+          if (!confirm(`Delete order #${o.id}? Gift cards it already gave stay valid.`)) return;
+          await act(() => api(`/api/ticket-orders/${o.id}`, { method: "DELETE" }), "Deleted");
+          reload();
+        } }))));
+  });
+  card.replaceChildren(h("h2", { text: "🧾 Ticket AI orders" }), intro,
+    rows.length ? h("div", { class: "table-wrap" }, h("table", {},
+      h("thead", {}, h("tr", {}, ["#", "Kind", "Order", "Codes given", "Status", "By", ""].map((t) => h("th", { text: t })))),
+      h("tbody", {}, ...rows))) : h("p", { class: "muted", text: "No orders yet." }));
+}
 
 async function showTicket(id, target) {
   const t = await act(() => api(`/api/tickets/${id}`));

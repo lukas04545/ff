@@ -583,6 +583,7 @@ class Storage:
         self._db.execute("PRAGMA foreign_keys = ON")
         self._db.commit()
         self._open_links(links_path, path)
+        self._ensure_ticket_orders()
 
     # ------------------------------------------------------------ Shared links (all Rust servers of this bot)
 
@@ -665,6 +666,90 @@ class Storage:
         sql += " ORDER BY id DESC LIMIT ?"
         args.append(max(1, min(int(limit), 1000)))
         return self._links.execute(sql, args).fetchall()
+
+    # ------------------------------------------------------------ Ticket AI orders (cogs/ticket_orders.py)
+
+    def _ensure_ticket_orders(self) -> None:
+        self._db.executescript("""
+            -- Standing orders admins give the ticket AI in its management chat: an instruction it follows, or a
+            -- store credit offer (a gift card for every Discord account that qualifies, once each)
+            CREATE TABLE IF NOT EXISTS ticket_orders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind TEXT NOT NULL,                    -- note / credit
+                text TEXT NOT NULL,                    -- note: the instruction; credit: what the offer is for
+                rule TEXT,                             -- credit: JSON {"bought", "where", "since"}
+                amount REAL,                           -- credit: gift card value
+                currency TEXT,
+                max_codes INTEGER,                     -- credit: NULL = no limit
+                code_days INTEGER NOT NULL DEFAULT 0,  -- credit: the gift card expires after N days (0 = never)
+                enabled INTEGER NOT NULL DEFAULT 1,
+                expires_at INTEGER,                    -- the order ends then (NULL = until removed)
+                created_by TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS ticket_order_rewards (
+                order_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                code TEXT NOT NULL,
+                ticket_id INTEGER,
+                at INTEGER NOT NULL,
+                PRIMARY KEY (order_id, user_id)
+            );
+        """)
+        self._db.commit()
+
+    def add_ticket_order(self, kind: str, text: str, created_by: str, *, rule: dict | None = None,
+                         amount: float | None = None, currency: str | None = None, max_codes: int | None = None,
+                         code_days: int = 0, expires_at: int | None = None) -> int:
+        cur = self._db.execute(
+            "INSERT INTO ticket_orders (kind, text, rule, amount, currency, max_codes, code_days, expires_at, "
+            "created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (kind, str(text)[:1500], json.dumps(rule) if rule is not None else None, amount, currency, max_codes,
+             int(code_days or 0), expires_at, str(created_by)[:80], int(time.time())))
+        self._db.commit()
+        return int(cur.lastrowid)
+
+    def ticket_orders(self, *, active: bool = False) -> list[sqlite3.Row]:
+        sql = ("SELECT o.*, (SELECT COUNT(*) FROM ticket_order_rewards r WHERE r.order_id = o.id) AS given "
+               "FROM ticket_orders o")
+        args: list = []
+        if active:
+            sql += " WHERE o.enabled = 1 AND (o.expires_at IS NULL OR o.expires_at > ?)"
+            args.append(int(time.time()))
+        return self._db.execute(sql + " ORDER BY o.id", args).fetchall()
+
+    def ticket_order(self, order_id: int) -> sqlite3.Row | None:
+        return self._db.execute(
+            "SELECT o.*, (SELECT COUNT(*) FROM ticket_order_rewards r WHERE r.order_id = o.id) AS given "
+            "FROM ticket_orders o WHERE o.id = ?", (int(order_id),)).fetchone()
+
+    def set_ticket_order_enabled(self, order_id: int, enabled: bool) -> bool:
+        cur = self._db.execute("UPDATE ticket_orders SET enabled = ? WHERE id = ?", (int(bool(enabled)), int(order_id)))
+        self._db.commit()
+        return cur.rowcount > 0
+
+    def delete_ticket_order(self, order_id: int) -> bool:
+        """Removes the order (gift cards it gave stay valid); its reward list goes with it."""
+        cur = self._db.execute("DELETE FROM ticket_orders WHERE id = ?", (int(order_id),))
+        self._db.execute("DELETE FROM ticket_order_rewards WHERE order_id = ?", (int(order_id),))
+        self._db.commit()
+        return cur.rowcount > 0
+
+    def ticket_order_reward(self, order_id: int, user_id: int) -> sqlite3.Row | None:
+        return self._db.execute("SELECT * FROM ticket_order_rewards WHERE order_id = ? AND user_id = ?",
+                                (int(order_id), int(user_id))).fetchone()
+
+    def ticket_order_rewards(self, order_id: int, limit: int = 50) -> list[sqlite3.Row]:
+        return self._db.execute("SELECT * FROM ticket_order_rewards WHERE order_id = ? ORDER BY at DESC LIMIT ?",
+                                (int(order_id), int(limit))).fetchall()
+
+    def add_ticket_order_reward(self, order_id: int, user_id: int, code: str, ticket_id: int | None) -> bool:
+        """False if this account already got this order's reward."""
+        cur = self._db.execute("INSERT OR IGNORE INTO ticket_order_rewards (order_id, user_id, code, ticket_id, at) "
+                               "VALUES (?, ?, ?, ?, ?)", (int(order_id), int(user_id), code, ticket_id,
+                                                          int(time.time())))
+        self._db.commit()
+        return cur.rowcount > 0
 
     def _ensure(self, name: str) -> None:
         self._db.execute("INSERT OR IGNORE INTO players (name) VALUES (?)", (name,))

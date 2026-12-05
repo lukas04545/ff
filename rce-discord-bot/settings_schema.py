@@ -158,6 +158,13 @@ FIELDS: list[Field] = [
                "can read error messages and in-game screens. Needs a model that accepts pictures (deepseek-flash "
                "does) – if it doesn't, the AI answers from the text as before. A picture is never proof of a "
                "purchase or a staff decision for the AI."),
+    Field("TICKET_AI_ORDERS_CHANNEL_IDS", "Ticket AI management chat", "tickets", "ids", pick="text_channel",
+          help="A private staff channel where admins give the ticket AI extra orders in plain words: instructions "
+               "it follows in every ticket (\"tell players the wipe is on Thursday\"), or store credit offers "
+               "(\"give everyone who bought a kit on another server 15 bucks store credit\") – switched on with a "
+               "✅ click; the ticket AI checks the real purchases of every server and the bot posts a gift card "
+               "code in the player's ticket, once per Discord account. Only admins are answered; pictures are "
+               "shown to the AI. Orders are listed under Tickets in the control panel."),
     Field("TICKET_AI_LEARN", "AI learns from staff answers", "tickets", "bool",
           help="On (default): when a ticket is closed, general information staff gave in it (rules, how things "
                "work, prices, times …) is added to the knowledge base under \"Learned from tickets\" – nothing "

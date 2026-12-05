@@ -183,6 +183,7 @@ class Config:
     ai_chat_knowledge: bool              # knowledge base + live status in the chat AI
     teleport_command: str                  # Location emote teleport: {x} {y} {z} {name}
     teleport_position_command: str         # read a player's position (capture button): {name}
+    ticket_ai_orders_channel_ids: frozenset[int]  # ticket AI management chat (admins give it orders)
     manager_ai_channel_ids: frozenset[int]  # management AI channel(s) (admins only, empty = off)
     manager_ai_instructions: str           # owner's own rules for the management AI
     manager_ai_web: bool                   # it may use the admin website's API (changes confirmed by the admin)
@@ -300,6 +301,8 @@ def required_intents(cfg: Config) -> dict[str, list[str]]:
         message_content.append("AI chat")
     if getattr(cfg, "manager_ai_channel_ids", None):
         message_content.append("Management AI")
+    if getattr(cfg, "ticket_ai_orders_channel_ids", None):
+        message_content.append("Ticket AI management chat")
     if getattr(cfg, "ai_mod_guard", False) and getattr(cfg, "prison_channel_id", None):
         message_content.append("AI prison guard")
     if getattr(cfg, "tip4serv_channel_id", None):
@@ -449,6 +452,7 @@ def load_config(env_file: str | os.PathLike = ".env") -> Config:
         teleport_command=_get("TELEPORT_COMMAND", 'global.teleportpos ({x},{y},{z}) "{name}"').strip(),
         teleport_position_command=_get("TELEPORT_POSITION_COMMAND", 'server.printpos "{name}"').strip(),
         manager_ai_channel_ids=_id_set("MANAGER_AI_CHANNEL_IDS"),
+        ticket_ai_orders_channel_ids=_id_set("TICKET_AI_ORDERS_CHANNEL_IDS"),
         manager_ai_instructions=_get("MANAGER_AI_INSTRUCTIONS")[:4000],
         manager_ai_console=_bool("MANAGER_AI_CONSOLE", True),
         manager_ai_web=_bool("MANAGER_AI_WEB", True),

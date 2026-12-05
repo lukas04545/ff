@@ -1234,6 +1234,26 @@ they're there and how long is left (or that staff decide), stays respectful even
 to staff (it can't actually free anyone). Give the guard its own personality with *AI prison guard: your own rules*
 (`AI_MOD_GUARD_INSTRUCTIONS`); left empty it uses your *AI moderation: your own rules*.
 
+**Ticket AI management chat (orders for the ticket AI):** pick a private staff channel in **Settings → Tickets &
+AI → Ticket AI management chat** (`TICKET_AI_ORDERS_CHANNEL_IDS`). Admins write orders there in plain words (only
+admins are answered; pictures are shown to the AI too):
+- **Instructions** – "tell players the wipe is on Thursday 18:00 UTC", "for VIP questions point to the store". The
+  ticket AI follows them in every ticket (its safety rules still come first; up to 15 at once, optionally for N
+  days). They can't give it new powers – it only has its own tools.
+- **Store credit offers** – "give everyone who bought a kit on another server 15 bucks store credit". The chat
+  first says how many Discord accounts qualify right now, then the admin who asked switches it on with a ✅ click.
+  In a ticket the ticket AI checks the owner against the **real purchase records of every server** of this bot
+  (paid web store orders by Discord account or linked player – not the admin key – and kit purchases staff
+  approved in tickets; never what the player says or shows in a picture). If they qualify, the bot creates a store
+  gift card and posts the code in the ticket itself – the AI never sees or writes codes. **Once per Discord
+  account**, optionally at most N codes, until a date, and codes valid for N days; each code goes to the admin log.
+  Rules: *bought* a kit or anything, *where* on another server / this server / any / one server, optionally *since*
+  a date. Nobody is messaged unasked – players get it by opening a ticket, so announce the offer yourself. If
+  another server can't be reached, the AI calls staff instead of refusing.
+
+All orders are listed in the control panel under **Tickets → 🧾 Ticket AI orders** (who got each offer's code,
+pause/resume, delete – gift cards already given stay valid); the chat can list, pause, resume and delete them too.
+
 **The AI sees pictures:** screenshots a player (or staff) posts in a ticket are shown to the AI along with the
 text, so it can read error messages, in-game screens or a store page. The bot downloads each picture itself,
 shrinks it (longest side 1280 px, JPEG) and sends the **newest 4** of the ticket; each is downloaded only once.
