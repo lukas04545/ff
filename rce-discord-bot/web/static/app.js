@@ -4464,6 +4464,7 @@ function nukeCard(cur) {
     const price = h("input", { type: "number", min: "0", step: "0.01", value: val("STORE_NUKE_PRICE") || "0" });
     const points = h("input", { type: "number", min: "1", step: "1", value: val("STORE_NUKE_POINTS") || "100" });
     const claims = h("input", { type: "number", min: "0", step: "1", value: val("STORE_NUKE_CLAIMS") || "0" });
+    const entry = h("input", { type: "number", min: "0", step: "0.01", value: val("NUKE_ENTRY_AMOUNT") || "5" });
     const chans = opts.available ? opts.text_channels || [] : [];
     const channel = chans.length
       ? h("select", {}, h("option", { value: "", text: "– the server's system channel –" }), chans.map((c) => h("option", { value: c.id, text: "#" + c.name })))
@@ -4478,7 +4479,7 @@ function nukeCard(cur) {
     save.addEventListener("click", async () => {
       save.disabled = true;
       try {
-        await api("/api/settings", { method: "PUT", body: { values: { STORE_NUKE_PRICE: price.value.replace(",", "."), STORE_NUKE_POINTS: points.value, STORE_NUKE_CLAIMS: claims.value, STORE_NUKE_CHANNEL_ID: channel.value } } });
+        await api("/api/settings", { method: "PUT", body: { values: { STORE_NUKE_PRICE: price.value.replace(",", "."), STORE_NUKE_POINTS: points.value, STORE_NUKE_CLAIMS: claims.value, STORE_NUKE_CHANNEL_ID: channel.value, NUKE_ENTRY_AMOUNT: entry.value.replace(",", ".") } } });
         toast("Nukes saved – active right away");
       } catch (e) { toast(e.data?.errors ? Object.values(e.data.errors).join(" ") : e.message, true); }
       finally { save.disabled = false; }
@@ -4489,6 +4490,7 @@ function nukeCard(cur) {
       field("Points every member gets", points, "The value of the nuke – each member who claims gets this many points."),
       field("Members who can claim", claims, "The first … members to press Claim. 0 = everyone on the Discord."),
       field("Channel", channel, "Where bought nukes drop on Discord."),
+      field(`Leaderboard: 1 entry per … ${cur}`, entry, "/nukes top shows who dropped the most nukes this month, with one entry per this much spent on nukes (admin key nukes don't count). 0 = no entries column."),
       h("div", { class: "row", style: "margin-top:.6rem" }, save)));
   })();
   return card;

@@ -18,6 +18,7 @@ import logging
 import time
 from collections import defaultdict
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 import discord
@@ -40,6 +41,37 @@ STREAK_WINDOW = 48 * 3600        # /daily within this time keeps the streak
 STREAK_MAX = 7
 KILL_PAIR_COOLDOWN = 600
 COLOUR = discord.Colour(0xE0A23B)
+NUKE_MONTHS = 12                 # /nukes top: months you can look back
+
+
+def month_bounds(key: str | None = None, now: float | None = None) -> tuple[str, int, int]:
+    """("2026-12", start, end) of a calendar month in UTC – key "YYYY-MM", empty = this month."""
+    today = datetime.fromtimestamp(time.time() if now is None else now, timezone.utc)
+    year, month = today.year, today.month
+    if key:
+        try:
+            year, month = (int(x) for x in key.strip().split("-")[:2])
+            datetime(year, month, 1)
+        except (TypeError, ValueError):
+            raise ValueError(f"Unknown month {key!r} – use YYYY-MM, e.g. {today:%Y-%m}.") from None
+    start = datetime(year, month, 1, tzinfo=timezone.utc)
+    end = datetime(year + month // 12, month % 12 + 1, 1, tzinfo=timezone.utc)
+    return f"{year:04d}-{month:02d}", int(start.timestamp()), int(end.timestamp())
+
+
+def recent_months(count: int = NUKE_MONTHS, now: float | None = None) -> list[str]:
+    """["2026-12", "2026-11", …] – this month first."""
+    today = datetime.fromtimestamp(time.time() if now is None else now, timezone.utc)
+    out, year, month = [], today.year, today.month
+    for _ in range(count):
+        out.append(f"{year:04d}-{month:02d}")
+        year, month = (year - 1, 12) if month == 1 else (year, month - 1)
+    return out
+
+
+def entries(spent: float, per: float) -> int:
+    """One entry per `per` spent (rounded down; 0 = no entries)."""
+    return int(round(spent, 2) // per) if per > 0 else 0
 
 
 @dataclass
@@ -63,6 +95,7 @@ class NukeView(discord.ui.View):
 
 class Economy(commands.Cog):
     points = app_commands.Group(name="points", description="Points: balance, top list, history", guild_only=True)
+    nukes = app_commands.Group(name="nukes", description="Nuke leaderboard", guild_only=True)
     shop = app_commands.Group(name="shop", description="Spend your points", guild_only=True)
 
     def __init__(self, bot: "RceBot") -> None:
@@ -440,6 +473,66 @@ class Economy(commands.Cog):
                  for i, r in enumerate(rows)]
         embed = discord.Embed(title=f"🪙 Top {self.bot.config.points_name}", colour=COLOUR,
                               description="\n".join(lines) or "Nobody has collected any yet.")
+        await interaction.response.send_message(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+
+    # ------------------------------------------------------------ Nuke leaderboard
+
+    def money(self, amount: float) -> str:
+        shop = self.bot.get_cog("WebShop")
+        if shop is not None:
+            try:
+                return shop.fmt(amount)
+            except Exception:                    # no price list yet
+                pass
+        return f"{amount:g} {self.bot.config.store_currency or 'EUR'}"
+
+    def nuke_rows(self, month: str | None = None) -> tuple[str, list[dict]]:
+        """(month, [{"user_id", "nukes", "spent", "entries"}]) – who dropped the most nukes in a calendar month
+        (UTC). The bot's own auto nukes don't count."""
+        key, start, end = month_bounds(month)
+        me = getattr(self.bot.user, "id", None)
+        per = float(getattr(self.bot.config, "nuke_entry_amount", 5.0) or 0)
+        rows = self.bot.db.nuke_month(start, end, exclude=(me,) if me else ())
+        return key, [{**r, "entries": entries(r["spent"], per)} for r in rows]
+
+    def nuke_embed(self, month: str | None = None, *, size: int = 10, viewer: int | None = None) -> discord.Embed:
+        key, rows = self.nuke_rows(month)
+        per = float(getattr(self.bot.config, "nuke_entry_amount", 5.0) or 0)
+
+        def line(i: int, r: dict) -> str:
+            place = ["🥇", "🥈", "🥉"][i] if i < 3 else f"`{i + 1}.`"
+            text = f"{place} <@{r['user_id']}> – 💣 **{r['nukes']}** nuke{'s' if r['nukes'] != 1 else ''}"
+            if per > 0:
+                text += f" · 🎟️ **{r['entries']}** entr{'ies' if r['entries'] != 1 else 'y'}"
+            return text
+
+        lines = [line(i, r) for i, r in enumerate(rows[:size])]
+        mine = next((i for i, r in enumerate(rows) if r["user_id"] == viewer), None) if viewer else None
+        if mine is not None and mine >= size:
+            lines += ["…", line(mine, rows[mine])]
+        label = datetime.strptime(key, "%Y-%m").strftime("%B %Y")
+        embed = discord.Embed(title=f"💣 Nuke leaderboard – {label}", colour=discord.Colour.red(),
+                              description="\n".join(lines) or "No nukes dropped this month yet.")
+        footer = f"{sum(r['nukes'] for r in rows)} nukes dropped"
+        if per > 0:
+            footer += f" · 1 entry per {self.money(per)} spent on nukes"
+        embed.set_footer(text=footer)
+        return embed
+
+    async def _month_ac(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+        return [app_commands.Choice(name=datetime.strptime(m, "%Y-%m").strftime("%B %Y"), value=m)
+                for m in recent_months() if current.lower() in m or current.lower() in
+                datetime.strptime(m, "%Y-%m").strftime("%B %Y").lower()][:25]
+
+    @nukes.command(name="top", description="Who dropped the most nukes this month (with their entries).")
+    @app_commands.describe(month="Another month (YYYY-MM) – empty = this month")
+    @app_commands.autocomplete(month=_month_ac)
+    async def nukes_top(self, interaction: discord.Interaction, month: str | None = None) -> None:
+        try:
+            embed = self.nuke_embed(month, viewer=interaction.user.id)
+        except ValueError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
         await interaction.response.send_message(embed=embed, allowed_mentions=discord.AllowedMentions.none())
 
     @points.command(name="history", description="Your last point changes.")

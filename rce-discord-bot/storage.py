@@ -1359,6 +1359,21 @@ class Storage:
             self._db.execute("DELETE FROM nuke_claims WHERE drop_id = ?", (drop_id,))
             self._db.execute("DELETE FROM nuke_drops WHERE id = ?", (drop_id,))
 
+    def nuke_month(self, start: int, end: int, *, exclude: tuple[int, ...] = ()) -> list[dict]:
+        """Nuke leaderboard for [start, end): [{"user_id", "nukes" (dropped), "spent" (paid for nukes in the web
+        store – not the admin key)}], most nukes first. `exclude`: accounts left out (the bot's own auto nukes)."""
+        stats: dict[int, dict] = {}
+        for r in self._db.execute("SELECT buyer_id, COUNT(*) AS n FROM nuke_drops WHERE created_at >= ? "
+                                  "AND created_at < ? GROUP BY buyer_id", (start, end)):
+            stats.setdefault(int(r["buyer_id"]), {"nukes": 0, "spent": 0.0})["nukes"] = int(r["n"])
+        for r in self._db.execute("SELECT user_id, SUM(total) AS spent FROM store_orders WHERE kind = 'nuke' "
+                                  "AND status IN ('paid', 'delivered') AND admin_key = 0 AND user_id IS NOT NULL "
+                                  "AND COALESCE(paid_at, created_at) >= ? AND COALESCE(paid_at, created_at) < ? "
+                                  "GROUP BY user_id", (start, end)):
+            stats.setdefault(int(r["user_id"]), {"nukes": 0, "spent": 0.0})["spent"] = round(float(r["spent"] or 0), 2)
+        rows = [{"user_id": uid, **v} for uid, v in stats.items() if uid not in exclude]
+        return sorted(rows, key=lambda r: (-r["nukes"], -r["spent"], r["user_id"]))
+
     def nuke(self, drop_id: int) -> sqlite3.Row | None:
         return self._db.execute("SELECT * FROM nuke_drops WHERE id = ?", (drop_id,)).fetchone()
 
