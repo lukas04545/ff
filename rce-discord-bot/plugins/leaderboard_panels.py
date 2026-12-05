@@ -1,7 +1,7 @@
 """Live leaderboard panels: a leaderboard message that keeps itself up to date (edited every few minutes).
 
 /leaderboard-panel <category> [channel]   posts one (kills, K/D, playtime, deaths, points, clans, nukes) – delete the
-                                          message to stop it.
+                                          message to stop it. Nuke panels also update right when a nuke drops.
 """
 from __future__ import annotations
 
@@ -64,11 +64,12 @@ class LeaderboardPanels(Plugin):
         embed.timestamp = discord.utils.utcnow()
         return embed
 
-    async def refresh(self) -> int:
+    async def refresh(self, only: str | None = None) -> int:
+        """Edits the panels (only=<category>: just those, e.g. "nukes" right after a nuke drops)."""
         keep, edited = [], 0
         for p in self.panels():
             channel = self.bot.get_channel(p["channel_id"])
-            if channel is None:
+            if channel is None or only and p["category"] != only:
                 keep.append(p)
                 continue
             try:

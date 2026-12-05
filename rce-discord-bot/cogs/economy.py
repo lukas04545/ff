@@ -390,7 +390,19 @@ class Economy(commands.Cog):
             db.delete_nuke(drop_id)
             raise
         db.set_nuke_message(drop_id, channel.id, msg.id)
+        await self.refresh_nuke_panels()
         return msg.id
+
+    async def refresh_nuke_panels(self) -> None:
+        """Live nuke leaderboards (plugin Live leaderboards) update right away – not only every few minutes."""
+        manager = getattr(self.bot, "plugins", None)
+        panels = manager.running("leaderboard_panels") if manager is not None else None
+        if panels is None:
+            return
+        try:
+            await panels.refresh(only="nukes")
+        except Exception as exc:                 # the nuke itself is already posted
+            log.warning("Nuke leaderboard refresh failed: %s", exc)
 
     async def claim_nuke(self, interaction: discord.Interaction) -> None:
         db = self.bot.db
