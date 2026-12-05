@@ -1182,6 +1182,15 @@ and it does it with tools:
   stays (the automatic team-size/VIP sizing leaves it alone) until you set it back to automatic. Needs the Offline
   protection plugin on.
 - **Console** (`MANAGER_AI_CONSOLE`, on): for anything else it may run a Rust console command.
+- **Loops:** "hurt Bob 15 times", "say the event starts every 30 seconds for 5 minutes" – up to 5 commands per run,
+  up to 200 runs, 1–3600 seconds apart (`{i}` = the run number). The admin confirms the **whole loop once**; it
+  runs in the background with its progress and a **⏹ Stop** button (any admin; or tell the AI "stop"). At most 3
+  loops at once, 6 hours each; a loop stops by itself when the server refuses the command 3 times in a row. Start
+  and end go to the admin log.
+- **It follows your orders:** in-game admin actions on players (kill, hurt, heal, effects, teleport, give, kick,
+  ban …) are your normal powers on your server, so it does them when an admin asks – also on a named player and
+  many times – without lecturing or refusing. Only the hard limits stay: blocked commands (server stop/restart,
+  deleting entities …), the ✅ confirmations and no @everyone/@here/role pings.
 - **The admin website** (`MANAGER_AI_WEB`, on): it can do everything the control panel can – shop, wipe,
   schedules, rules, tickets, reports, giveaways, store, plugins, settings, status … It uses the panel's own API
   with its own session (*"Management AI"*, owner rights, a secret key made at every start – nobody can log in as
