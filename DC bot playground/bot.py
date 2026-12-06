@@ -149,8 +149,15 @@ def main() -> None:
             config.path.write_text(example.read_text(encoding="utf-8"), encoding="utf-8")
             config = Config(HERE / "config.json")
     if not config.token:
-        sys.exit("DISCORD_TOKEN is missing – copy .env.example to .env and put your bot token in.")
+        sys.exit("DISCORD_TOKEN is missing – copy .env.example to .env and put your bot token in "
+                 "(or set it in the RCE bot's panel: Settings → Bridge & playground bot).")
+    from core.instance import ALREADY_RUNNING, claim
+    lock = claim(HERE / "data")
+    if lock is None:
+        log.error("The playground bot is already running (only one copy at a time).")
+        sys.exit(ALREADY_RUNNING)
     PlaygroundBot(config).run(config.token, log_handler=None)
+    lock.close()
 
 
 if __name__ == "__main__":

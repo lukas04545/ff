@@ -41,7 +41,7 @@ GROUPS = [
     ("alerts", "🚨 Alerts & backups"),
     ("abuse", "🛡️ Admin abuse protection"),
     ("web", "🌐 Web interface"),
-    ("bridge", "🌉 Bridge to another bot"),
+    ("bridge", "🌉 Bridge & playground bot"),
     ("updates", "🔄 Updates"),
     ("templates", "🧩 Command templates (experts)"),
 ]
@@ -553,6 +553,15 @@ FIELDS: list[Field] = [
     Field("BRIDGE_PORT", "Bridge port of this bot", "bridge", "int", placeholder="8790", advanced=True),
     Field("BRIDGE_HOST", "Bridge reachable from", "bridge", choices=("127.0.0.1", "0.0.0.0"), advanced=True,
           help="127.0.0.1 = both bots on this PC (recommended). 0.0.0.0 = also from your home network."),
+    Field("PLAYGROUND_AUTOSTART", "Run the playground bot", "bridge", "bool",
+          help="On = this bot starts the second bot (“DC bot playground”: welcome, moderation, levels, games …) on "
+               "this PC whenever it runs, restarts it if it crashes and connects the bridge automatically. Also the "
+               "switch at the top of this page and /playground in Discord."),
+    Field("PLAYGROUND_TOKEN", "Playground bot token", "bridge", "secret",
+          help="The playground bot is a separate Discord bot: create a second application in the Developer Portal "
+               "and paste its token here (or put it into the playground's own .env). Never this bot's token."),
+    Field("PLAYGROUND_DIR", "Playground bot folder", "bridge", advanced=True, placeholder="../DC bot playground",
+          help="Only if you moved it. Empty = the “DC bot playground” folder next to this bot's folder."),
     Field("DDOS_PROTECTION", "Flood (DDoS) protection", "web", "bool",
           help="On (default): every web request first passes a shield – a limit per visitor, automatic temporary "
                "bans for IPs that keep flooding, a cap on requests handled at once and an automatic “under attack” "

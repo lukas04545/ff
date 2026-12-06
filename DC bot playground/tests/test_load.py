@@ -65,7 +65,7 @@ def test_rce_bot_can_ask_for_levels_and_coins(tmp_path):
             assert answer == {"discord_id": 7, "servers": [{"guild_id": 5, "guild": "Lab", "xp": 260, "level": 2,
                                                             "balance": 42, "currency": "coins"}]}
             assert (await rce.ask("guilds"))["guilds"] == [{"id": 5, "name": "Lab", "members": 3}]
-            with pytest.raises(Exception):
+            with pytest.raises(import_bridge().BridgeError):
                 await rce.ask("member", {})
             await bot.unload_module("rce_link")                   # handlers go away with the module
             with pytest.raises(Exception, match="unknown request"):

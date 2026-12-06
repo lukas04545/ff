@@ -142,7 +142,7 @@ AI_BLOCKED = ("/api/login", "/api/logout", "/api/reauth", "/api/2fa", "/api/pass
               "/api/update", "/api/backups", "/api/setup", "/api/honeypot", "/api/switch", "/api/command")
 # … and these only for reading (no changes): servers, the domain, gift cards (money), plugin code/files
 RCON_OFF_NOTE = "RCON switched off by the customer (Settings → RCON)"
-AI_BLOCKED_WRITES = ("/api/servers", "/api/settings/power", "/api/settings/cloudflare-domain", "/api/webshop/giftcards",
+AI_BLOCKED_WRITES = ("/api/servers", "/api/settings/power", "/api/settings/playground", "/api/settings/cloudflare-domain", "/api/webshop/giftcards",
                      "/api/webshop/discounts", "/api/plugins/upload",
                      "/api/plugins/generate", "/api/allplugins/copy")
 AI_BLOCKED_WRITE_RE = re.compile(r"^/api/plugins/[^/]+(/file/.*)?$")      # delete a plugin, upload plugin files
@@ -549,6 +549,8 @@ class WebInterface:
         r.add_post("/api/settings/test-rcon", self.settings_test_rcon)
         r.add_get("/api/settings/migrate", self.migrate_info)
         r.add_post("/api/settings/power", self.power)
+        r.add_get("/api/settings/playground", self.playground_status)
+        r.add_post("/api/settings/playground", self.playground_switch)
         r.add_get("/api/settings/rcon-servers", self.rcon_servers)
         r.add_post("/api/settings/rcon-servers", self.rcon_server_save)
         r.add_post("/api/settings/rcon-servers/{sid:[0-9a-f]{8}}/use", self.rcon_server_use)
@@ -3158,6 +3160,31 @@ autocomplete=new-password></label><button>Save and sign in</button></form>""")
         elif self.bot is not None:
             self.bot.request_restart()                  # stops; the start sees BOT_PAUSED and runs the panel only
         return web.json_response({"ok": True, "on": on, "changed": True})
+
+    # ------------------------------------------------------------ The second bot (DC bot playground)
+
+    def _playground_cog(self):
+        cog = self.bot.get_cog("Playground") if self.bot is not None else None
+        return cog if cog is not None and cog.runner is not None else None
+
+    async def playground_status(self, request: web.Request) -> web.Response:
+        cog = self._playground_cog()
+        if cog is None:
+            return web.json_response({"available": False})
+        return web.json_response({"available": True, **cog.runner.status()})
+
+    async def playground_switch(self, request: web.Request) -> web.Response:
+        """Owner only (under /api/settings), never the management AI (AI_BLOCKED_WRITES)."""
+        cog = self._playground_cog()
+        if cog is None:
+            raise web.HTTPBadRequest(text="The playground bot can't be switched here.")
+        on = bool((await self._json(request)).get("on"))
+        try:
+            result = await cog.switch(on, by=str(request.get("user", "panel")))
+        except RuntimeError as e:
+            return web.json_response({"ok": False, "error": str(e), **cog.runner.status()}, status=400)
+        self._audit(f"Playground bot switched {'ON' if on else 'OFF'} in the panel")
+        return web.json_response({"ok": True, "result": result, **cog.runner.status()})
 
     # ------------------------------------------------------------ Migrate: another Discord / another game server
 
