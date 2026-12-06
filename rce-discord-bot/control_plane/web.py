@@ -1934,6 +1934,69 @@ deleting, a kit for everyone …)</label><br><br><button>Send</button></form>
         await changed()                                  # it restarts on the shared bot, fenced to that Discord
         raise go("/")
 
+    async def playground_page(request):
+        owner(request)
+        from control_plane import playground
+        playground.ensure(db)
+        msg = esc(request.query.get("m", ""))
+        servers = db.q("SELECT s.id, s.name, s.slug, s.status, c.email FROM servers s JOIN customers c "
+                       "ON c.id = s.customer_id WHERE s.status != 'deleted' ORDER BY s.id")
+        code = playground.code_dir(settings)
+        out = []
+        for s in servers:
+            sid, inf = s["id"], playground.info(db, s["id"])
+            st = supervisor.playgrounds.status(sid) if supervisor else {"state": "stopped", "tail": [], "error": ""}
+            state = st["state"] if inf["enabled"] else "off"
+            acts = [(f"<form method=post action='{P}/servers/{sid}/playground/token' class=inline>{hidden(request)}"
+                    f"<input name=token type=password autocomplete=off size=14 placeholder='"
+                    f"{'New playground token' if inf['has_token'] else 'Playground bot token'}'>"
+                    f"<button>Set token</button></form>")]
+            if inf["has_token"]:
+                acts.append(button(request, f"/servers/{sid}/playground/{'off' if inf['enabled'] else 'on'}",
+                                   "Switch off" if inf["enabled"] else "Switch on"))
+                if inf["enabled"]:
+                    acts.append(button(request, f"/servers/{sid}/playground/restart", "Restart"))
+                acts.append(button(request, f"/servers/{sid}/playground/remove", "Remove token", danger=True,
+                                   confirm="Stop this server's playground bot and forget its token?"))
+            tail = "\n".join(st["tail"][-12:])
+            err = f"<br><span class=err>{esc(st['error'])}</span>" if st.get("error") else ""
+            out.append(f"<tr><td>#{sid} <b>{esc(s['name'])}</b><br><span class=muted>{esc(s['email'])}</span></td>"
+                       f"<td>{pill(state)}{'<br><span class=muted>token set</span>' if inf['has_token'] else ''}"
+                       f"{err}"
+                       f"</td><td>{' '.join(acts)}"
+                       f"{f'<details><summary>Log</summary><pre>{esc(tail)}</pre></details>' if tail else ''}"
+                       f"</td></tr>")
+        return page("Playground", f"""<h1>🧪 Playground bot</h1>{f'<p class=muted>{msg}</p>' if msg else ''}
+<p class=muted>A free extra for any server: a second Discord bot (the "DC bot playground" – welcome messages, levels,
+tickets, polls, giveaways, …) that runs next to the server's RCE bot and talks to it over a private bridge (player
+stats, who's online, join/leave and kill events). Customers can't switch it – only owners, here. Each server needs
+its <b>own</b> bot application (Discord Developer Portal → New Application → Bot → token); an RCE bot's token is
+refused. Switching it on or off restarts that server's RCE bot once.</p>
+{'' if code else '<p class=err>The <code>DC bot playground</code> folder is missing next to the bot – install an update.</p>'}
+<table><tr><th>Server</th><th>Playground</th><th>Actions</th></tr>{''.join(out) or
+'<tr><td colspan=3 class=muted>No servers yet.</td></tr>'}</table>""")
+
+    async def playground_action(request):
+        who = owner(request)
+        data = await sess.form(request)
+        from control_plane import playground
+        sid, action = int(request.match_info["id"]), request.match_info["action"]
+        try:
+            if action == "token":
+                playground.set_token(db, box, settings, sid, str(data.get("token", "")), actor=f"owner:{who}")
+            elif action == "remove":
+                playground.remove_token(db, sid, actor=f"owner:{who}")
+            elif action == "restart":
+                if supervisor:
+                    await supervisor.playgrounds.restart(sid)
+            else:
+                playground.set_enabled(db, sid, action == "on", actor=f"owner:{who}")
+        except playground.PlaygroundError as exc:
+            return page("Not possible", f"<div class=card><p class=err>{esc(exc)}</p>"
+                                        f"<a href={P}/playground>Back</a></div>")
+        await changed()                                  # starts/stops it (and gives the RCE bot its bridge)
+        raise go("/playground")
+
     async def manager_toggle(request):
         who = owner(request)
         await sess.form(request)
@@ -2330,6 +2393,9 @@ suggested it gets a notice in the channel within a minute.</p><p>{tabs}</p>
                     web.get(r"/servers/{id:\d+}/ai", ai_page), web.post(r"/servers/{id:\d+}/ai", ai_send),
                     web.post(r"/servers/{id:\d+}/ai/clear", ai_clear),
                     web.post(r"/servers/{id:\d+}/manager-ai/{on:on|off}", manager_toggle),
+                    web.get("/playground", playground_page),
+                    web.post(r"/servers/{id:\d+}/playground/{action:token|remove|restart|on|off}",
+                             playground_action),
                     web.post(r"/servers/{id:\d+}/token", set_token),
                     web.post(r"/servers/{id:\d+}/shared-bot", shared_bot),
                     web.post(r"/servers/{id:\d+}/open", open_panel),

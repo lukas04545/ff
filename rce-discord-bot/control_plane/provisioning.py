@@ -513,6 +513,8 @@ def environment(db: DB, box: SecretBox, settings: Settings, server_id: int) -> d
     env["SAAS_MANAGER_AI"] = "1" if s["manager_ai"] else "0"
     env["SAAS_OWNER_AI_KEY"] = settings.deepseek_api_key
     env["SAAS_MANAGE_TOKEN"] = manage_token(env["SAAS_HEALTH_TOKEN"])
+    from control_plane import playground   # the bridge to this server's playground bot (only while it's on)
+    env.update(playground.rce_bridge_env(db, server_id, env["SAAS_HEALTH_TOKEN"]))
     return env
 
 

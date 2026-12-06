@@ -1713,18 +1713,15 @@ the card. If a paid order can't be delivered (e.g. the buyer left the Discord), 
 ## 🌉 Bridge to a second bot
 
 The repository also contains a second bot, [`DC bot playground`](../DC%20bot%20playground/README.md) (welcome,
-moderation, levels, economy, games, …). With the same `BRIDGE_SECRET` in both bots (web panel → Settings →
-🌉 Bridge) they exchange data through [`../bridge`](../bridge/README.md): the playground bot can show this server's
-status, online players, linked players' stats and leaderboards, gets a live join/leave/kill feed, and this bot can
-ask it for a member's level and coins. Read-only – nothing sent over the bridge can run console commands or give
-items. Events from the other bot arrive as `on_bridge_event(event, data, sender)` for cogs and plugins.
+moderation, levels, economy, games, …). With the same `BRIDGE_SECRET` in both bots' `.env` they exchange data
+through [`../bridge`](../bridge/README.md): the playground bot can show this server's status, online players,
+linked players' stats and leaderboards, gets a live join/leave/kill feed, and this bot can ask it for a member's
+level and coins. Read-only – nothing sent over the bridge can run console commands or give items. Events from the
+other bot arrive as `on_bridge_event(event, data, sender)` for cogs and plugins.
 
-**Switch the playground bot on from here:** Settings → 🧪 Playground bot → *Turn it on* (owner), or
-`/playground on|off|status` in Discord (admins). It needs its own bot token (Settings → 🌉 Bridge & playground bot →
-Playground bot token). This bot then starts it on this PC whenever it runs, restarts it after a crash (up to 5×
-in 10 minutes), creates a bridge secret if there is none and connects both bots. The playground bot gets none of
-this bot's secrets. Its output goes to `data/playground.log` (last lines on the Settings card). Not available on
-hosted servers; the management AI can't use the switch.
+The bridge is set in `.env` only (not on the Settings page). On hosted servers the playground bot is a free extra
+that only the platform owner switches on (owner panel → 🧪 Playground); the control plane then runs it next to the
+server and connects the bridge – customers can't change it.
 
 ## Plugins
 

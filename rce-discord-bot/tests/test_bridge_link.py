@@ -94,14 +94,29 @@ def test_zip_update_ships_the_bridge_folder(tmp_path):
         zf.writestr("ff-x/bridge/__init__.py", "y = 2\n")
         zf.writestr("ff-x/bridge/tests/test_bridge.py", "z = 3\n")
         zf.writestr("ff-x/DC bot playground/bot.py", "other bot\n")
+        zf.writestr("ff-x/DC bot playground/tests/test_core.py", "t\n")
+        zf.writestr("ff-x/android/app.txt", "not shipped\n")
     files = Updater.__new__(Updater)._files_from_zip(buf.getvalue())
-    assert files == {"bot.py": b"x = 1\n", "bridge/__init__.py": b"y = 2\n"}
+    # the playground bot ships too: hosted servers (control_plane/playground.py) run it from the code folder
+    assert files == {"bot.py": b"x = 1\n", "bridge/__init__.py": b"y = 2\n",
+                     "DC bot playground/bot.py": b"other bot\n"}
 
 
-def test_bridge_off_on_hosted_servers(bot, monkeypatch):
+def test_hosted_servers_only_with_the_control_planes_bridge(bot, monkeypatch):
+    import config
     import saas_mode
+    import settings_schema
     monkeypatch.setattr(saas_mode, "enabled", lambda: True)
+    monkeypatch.delenv("SAAS_BRIDGE", raising=False)
     cog = bridge_link.BridgeLink(bot)
     asyncio.run(cog.cog_load())
-    assert cog.bridge is None
+    assert cog.bridge is None                                  # a secret alone isn't enough when hosted
+    monkeypatch.setenv("SAAS_BRIDGE", "1")                     # set by the control plane (playground on)
+    asyncio.run(cog.cog_load())
+    assert cog.bridge is not None
+    asyncio.run(cog.cog_unload())
+    # the tenant can't set it: not on the settings page, locked, and pinned over its .env
+    keys = {f.key for f in settings_schema.FIELDS}
+    assert not keys & {"BRIDGE_SECRET", "BRIDGE_PEER_URL", "BRIDGE_PORT", "BRIDGE_HOST", "SAAS_BRIDGE"}
     assert {"BRIDGE_SECRET", "BRIDGE_PEER_URL", "BRIDGE_PORT", "BRIDGE_HOST"} <= saas_mode.LOCKED_SETTINGS
+    assert {"SAAS_BRIDGE", "BRIDGE_SECRET", "BRIDGE_PEER_URL", "BRIDGE_PORT"} <= set(config.SAAS_ENV_KEYS)

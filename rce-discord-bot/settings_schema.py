@@ -41,7 +41,6 @@ GROUPS = [
     ("alerts", "🚨 Alerts & backups"),
     ("abuse", "🛡️ Admin abuse protection"),
     ("web", "🌐 Web interface"),
-    ("bridge", "🌉 Bridge & playground bot"),
     ("updates", "🔄 Updates"),
     ("templates", "🧩 Command templates (experts)"),
 ]
@@ -543,25 +542,6 @@ FIELDS: list[Field] = [
           help="127.0.0.1 = this PC only, 0.0.0.0 = also phone/laptop on your home network. "
                "Never expose it to the internet!"),
     Field("WEB_PORT", "Port", "web", "int", placeholder="8080"),
-    # Bridge
-    Field("BRIDGE_SECRET", "Bridge secret (shared with the other bot)", "bridge", "secret",
-          help="Lets this bot exchange data with a second bot of yours (e.g. the “DC bot playground” bot): it can "
-               "ask for the server status, who is online, linked players and stats, and gets join/leave events. "
-               "Use the same secret (16+ characters) in both bots. Empty = bridge off. Restart after changing."),
-    Field("BRIDGE_PEER_URL", "Address of the other bot's bridge", "bridge", placeholder="http://127.0.0.1:8791",
-          help="Where the other bot listens (its BRIDGE_PORT). Empty = this bot only answers."),
-    Field("BRIDGE_PORT", "Bridge port of this bot", "bridge", "int", placeholder="8790", advanced=True),
-    Field("BRIDGE_HOST", "Bridge reachable from", "bridge", choices=("127.0.0.1", "0.0.0.0"), advanced=True,
-          help="127.0.0.1 = both bots on this PC (recommended). 0.0.0.0 = also from your home network."),
-    Field("PLAYGROUND_AUTOSTART", "Run the playground bot", "bridge", "bool",
-          help="On = this bot starts the second bot (“DC bot playground”: welcome, moderation, levels, games …) on "
-               "this PC whenever it runs, restarts it if it crashes and connects the bridge automatically. Also the "
-               "switch at the top of this page and /playground in Discord."),
-    Field("PLAYGROUND_TOKEN", "Playground bot token", "bridge", "secret",
-          help="The playground bot is a separate Discord bot: create a second application in the Developer Portal "
-               "and paste its token here (or put it into the playground's own .env). Never this bot's token."),
-    Field("PLAYGROUND_DIR", "Playground bot folder", "bridge", advanced=True, placeholder="../DC bot playground",
-          help="Only if you moved it. Empty = the “DC bot playground” folder next to this bot's folder."),
     Field("DDOS_PROTECTION", "Flood (DDoS) protection", "web", "bool",
           help="On (default): every web request first passes a shield – a limit per visitor, automatic temporary "
                "bans for IPs that keep flooding, a cap on requests handled at once and an automatic “under attack” "
