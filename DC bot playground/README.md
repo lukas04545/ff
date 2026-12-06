@@ -20,6 +20,11 @@ scratch for this project.
 4. Start: `start.bat` (Windows) or `./start.sh` (Linux/macOS) – or `pip install -r requirements.txt` and
    `python bot.py`.
 
+**Or let the RCE bot run it:** in the RCE bot's web panel → Settings → *🧪 Playground bot* → **Turn it on**
+(or `/playground on` in Discord). Paste this bot's token under *🌉 Bridge & playground bot → Playground bot
+token* first (or into this folder's `.env`). The RCE bot then starts it whenever it runs, restarts it if it
+crashes, stops it with `/playground off`, and connects the bridge by itself. Only one copy runs at a time.
+
 On the first start `config.example.json` is copied to `config.json`. Every setting can be changed there or in
 Discord with `/modules`.
 

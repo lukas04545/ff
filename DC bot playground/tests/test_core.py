@@ -79,3 +79,17 @@ def test_example_config_matches_modules():
         unknown = set(example["modules"][name]) - set(cls.DEFAULTS) - {"enabled"}
         assert not unknown, (name, unknown)
     assert discord.__version__
+
+
+def test_only_one_copy_at_a_time(tmp_path):
+    import os
+
+    from core.instance import claim
+    first = claim(tmp_path / "data")
+    assert first is not None and (tmp_path / "data" / "playground.pid").read_text() == str(os.getpid())
+    if os.name != "nt":                         # flock: a second lock on the same file fails, even in-process
+        assert claim(tmp_path / "data") is None
+    first.close()
+    again = claim(tmp_path / "data")
+    assert again is not None
+    again.close()

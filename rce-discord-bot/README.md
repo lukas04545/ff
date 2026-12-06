@@ -1719,6 +1719,13 @@ status, online players, linked players' stats and leaderboards, gets a live join
 ask it for a member's level and coins. Read-only – nothing sent over the bridge can run console commands or give
 items. Events from the other bot arrive as `on_bridge_event(event, data, sender)` for cogs and plugins.
 
+**Switch the playground bot on from here:** Settings → 🧪 Playground bot → *Turn it on* (owner), or
+`/playground on|off|status` in Discord (admins). It needs its own bot token (Settings → 🌉 Bridge & playground bot →
+Playground bot token). This bot then starts it on this PC whenever it runs, restarts it after a crash (up to 5×
+in 10 minutes), creates a bridge secret if there is none and connects both bots. The playground bot gets none of
+this bot's secrets. Its output goes to `data/playground.log` (last lines on the Settings card). Not available on
+hosted servers; the management AI can't use the switch.
+
 ## Plugins
 
 Features that aren't part of the core come as **plugins**: one Python file each, switched on/off and configured in

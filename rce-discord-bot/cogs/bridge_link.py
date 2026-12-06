@@ -46,25 +46,34 @@ class BridgeLink(commands.Cog):
         self.bridge = None
 
     async def cog_load(self) -> None:
+        await self.enable()
+
+    async def enable(self) -> bool:
+        """Start the bridge with the current config (also later, e.g. when the playground bot is switched on and
+        a secret was just created). True if it runs."""
         cfg = self.bot.config
         import saas_mode
+        if self.bridge is not None:
+            self.bridge.peer_url = (cfg.bridge_peer_url or "").rstrip("/")
+            return True
         if not cfg.bridge_secret or saas_mode.enabled():      # hosted servers never open their own ports
-            return
+            return False
         mod = import_bridge()
         if mod is None:
             log.warning("BRIDGE_SECRET is set but the bridge/ folder is missing – bridge off.")
-            return
+            return False
         try:
             self.bridge = mod.Bridge(cfg.bridge_secret, "rce", peer_url=cfg.bridge_peer_url)
         except ValueError as e:
             log.warning("Bridge off: %s", e)
-            return
+            return False
         self.register(self.bridge)
         try:
             await self.bridge.start(cfg.bridge_host, cfg.bridge_port)
         except OSError as e:
             log.warning("Bridge could not listen on port %s: %s", cfg.bridge_port, e)
         self.bot.bridge = self.bridge
+        return True
 
     async def cog_unload(self) -> None:
         if self.bridge is not None:
