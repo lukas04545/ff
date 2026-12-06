@@ -24,6 +24,10 @@ scratch for this project.
 🧪 Playground → set the bot's token → *Switch on*). It then runs next to that server, with its own folder and
 data, and is connected to the server's RCE bot over the bridge automatically. Only one copy runs per folder.
 
+**Website:** connected to an RCE bot, this bot gets a website in the RCE bot's panel: `<panel address>/playground`
+(menu: *🧪 Playground bot ↗*). Sign in with the panel login, switch modules on/off and change every setting – the
+same checks as `/modules set`.
+
 On the first start `config.example.json` is copied to `config.json`. Every setting can be changed there or in
 Discord with `/modules`.
 

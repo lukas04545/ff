@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Playground bot</title>
+  <link rel="stylesheet" href="/static/playground.css?v=1">
+</head>
+<body data-panel="{{PANEL}}">
+  <header class="top">
+    <div class="brand"><span class="logo">🧪</span><div><b>Playground bot</b><small id="bot-name">Modules &amp; settings</small></div></div>
+    <div class="top-right">
+      <span id="conn" class="pill">…</span>
+      <span id="who" class="who hidden"></span>
+      <a class="ghost" href="{{PANEL}}">← Control panel</a>
+      <button id="logout" class="ghost hidden" type="button">Log out</button>
+    </div>
+  </header>
+
+  <!-- the same login as the server's control panel -->
+  <section id="login" class="login hidden">
+    <form id="login-form" class="card">
+      <h1>Sign in</h1>
+      <p class="muted">Use your control panel login.</p>
+      <label>Username<input id="login-user" autocomplete="username" required></label>
+      <label>Password<input id="login-pass" type="password" autocomplete="current-password" required></label>
+      <label id="login-code-row" class="hidden">2FA code<input id="login-code" inputmode="numeric" autocomplete="one-time-code"></label>
+      <p id="login-err" class="err"></p>
+      <button class="primary" type="submit">Sign in</button>
+    </form>
+  </section>
+
+  <section id="offline" class="empty hidden">
+    <div class="card">
+      <h1>The playground bot isn't connected</h1>
+      <p class="muted">Hosted servers: the platform owner switches it on for this server. Self-hosted: give both bots the
+        same <code>BRIDGE_SECRET</code> in their <code>.env</code> and restart them.</p>
+      <button id="retry" class="primary" type="button">Try again</button>
+    </div>
+  </section>
+
+  <main id="app" class="app hidden">
+    <aside class="side">
+      <input id="search" type="search" placeholder="Search modules…" autocomplete="off">
+      <div class="counts" id="counts"></div>
+      <ul id="modules"></ul>
+    </aside>
+    <section class="detail" id="detail">
+      <div class="card hint"><h2>Pick a module</h2><p class="muted">Switch modules on or off on the left, then change
+        their settings here. Changes apply right away – no restart.</p></div>
+    </section>
+  </main>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <script src="/static/playground.js?v=1"></script>
+</body>
+</html>

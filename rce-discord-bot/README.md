@@ -1723,6 +1723,11 @@ The bridge is set in `.env` only (not on the Settings page). On hosted servers t
 that only the platform owner switches on (owner panel → 🧪 Playground); the control plane then runs it next to the
 server and connects the bridge – customers can't change it.
 
+**Playground website:** once the playground bot is connected, the panel menu shows **🧪 Playground bot ↗**
+(Community). It opens `<panel address>/playground` – the playground bot's own website with the same login as the
+panel: switch modules on/off and change their settings (channels and roles are picked from lists). It works over
+the bridge, every change is in the admin log, and the management AI can only look at it.
+
 ## Plugins
 
 Features that aren't part of the core come as **plugins**: one Python file each, switched on/off and configured in

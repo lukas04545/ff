@@ -1971,7 +1971,8 @@ deleting, a kit for everyone …)</label><br><br><button>Send</button></form>
 tickets, polls, giveaways, …) that runs next to the server's RCE bot and talks to it over a private bridge (player
 stats, who's online, join/leave and kill events). Customers can't switch it – only owners, here. Each server needs
 its <b>own</b> bot application (Discord Developer Portal → New Application → Bot → token); an RCE bot's token is
-refused. Switching it on or off restarts that server's RCE bot once.</p>
+refused. Switching it on or off restarts that server's RCE bot once. The customer then changes its modules on
+its website – their panel → <b>🧪 Playground bot ↗</b> (same login).</p>
 {'' if code else '<p class=err>The <code>DC bot playground</code> folder is missing next to the bot – install an update.</p>'}
 <table><tr><th>Server</th><th>Playground</th><th>Actions</th></tr>{''.join(out) or
 '<tr><td colspan=3 class=muted>No servers yet.</td></tr>'}</table>""")

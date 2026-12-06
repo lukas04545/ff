@@ -76,3 +76,42 @@ def test_rce_bot_can_ask_for_levels_and_coins(tmp_path):
             await bot.close()
 
     asyncio.run(run())
+
+
+def test_website_lists_switches_and_sets_modules_over_the_bridge(tmp_path):
+    async def run():
+        port = _port()
+        bot = make_bot(tmp_path, BRIDGE_SECRET=SECRET, BRIDGE_PORT=str(port))
+        bot.sync_commands = lambda: asyncio.sleep(0)             # no Discord here
+        await bot.start_bridge()
+        await bot.load_module("core_admin")
+        rce = import_bridge().Bridge(SECRET, "rce", peer_url=f"http://127.0.0.1:{port}")
+        err = import_bridge().BridgeError
+        try:
+            listed = {m["name"]: m for m in (await rce.ask("modules"))["modules"]}
+            assert set(listed) == set(MODULES) and listed["core_admin"]["always_on"]
+            assert listed["levels"]["settings"]["level_roles"] == {}
+            r = await rce.ask("module_toggle", {"name": "levels", "enabled": True})
+            assert r["loaded"] and "levels" in bot.loaded_modules and bot.config.enabled("levels")
+            with pytest.raises(err, match="can't be switched off"):
+                await rce.ask("module_toggle", {"name": "core_admin", "enabled": False})
+            # IDs come as text from the browser and are stored as numbers
+            await rce.ask("module_set", {"name": "levels", "key": "no_xp_role_ids",
+                                         "value": ["123456789012345678"]})
+            await rce.ask("module_set", {"name": "levels", "key": "level_roles",
+                                         "value": {"5": "123456789012345679"}})
+            await rce.ask("module_set", {"name": "levels", "key": "levelup_channel", "value": "223456789012345678"})
+            saved = bot.config.module("levels", {})
+            assert saved["no_xp_role_ids"] == [123456789012345678] and saved["level_roles"] == {"5": 123456789012345679}
+            assert saved["levelup_channel"] == 223456789012345678
+            for bad, msg in ((("levels", "nope", 1), "Unknown setting"), (("levels", "no_xp_role_ids", ["x"]), "IDs"),
+                             (("nope", "a", 1), "Unknown module"), (("levels", "level_roles", [1]), "JSON object")):
+                with pytest.raises(err, match=msg):
+                    await rce.ask("module_set", {"name": bad[0], "key": bad[1], "value": bad[2]})
+            await rce.ask("module_toggle", {"name": "levels", "enabled": False})
+            assert "levels" not in bot.loaded_modules and not bot.config.enabled("levels")
+        finally:
+            await rce.close()
+            await bot.close()
+
+    asyncio.run(run())

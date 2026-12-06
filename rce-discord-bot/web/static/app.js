@@ -531,6 +531,9 @@ async function start() {
   document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("hidden",
     (setupMode && a.dataset.view !== "settings") || (a.hasAttribute("data-owner") && !isOwner())
     || hiddenViews.has(a.dataset.view)));
+  const playground = $("#nav-playground");          // the playground bot's own website (when it's connected)
+  playground.href = `${me.panel_path}/playground`;
+  playground.classList.toggle("hidden", !me.playground);
   $("#whoami").replaceChildren(h("strong", { text: me.user }), h("small", { text: me.role === "owner" ? "Owner" : "Admin" }));
   $("#avatar").textContent = (me.user || "?").slice(0, 1);
   $("#account").classList.remove("hidden");        // everyone: password + two-factor login
