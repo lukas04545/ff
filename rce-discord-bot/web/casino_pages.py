@@ -239,7 +239,25 @@ table.pay td.r{text-align:right}
 .plines{display:grid;grid-template-columns:repeat(auto-fill,minmax(64px,1fr));gap:8px;margin-top:8px}
 .plines div{text-align:center;font-size:.75rem;color:var(--muted)}
 .plines svg{width:100%;height:auto;background:rgba(255,255,255,.04);border-radius:6px}
-@media (max-width:440px){.pm{--c:52px;padding:8px}.pm svg{inset:8px;width:calc(100% - 16px);height:calc(100% - 16px)}}
+.fg{position:absolute;inset:0;padding:12px;display:flex;gap:var(--g);border-radius:16px;opacity:0;visibility:hidden;
+background:linear-gradient(#0d3a40,#050d14);box-shadow:inset 0 0 0 2px rgba(94,234,212,.7),0 0 34px rgba(94,234,212,.3);
+animation:fgin .25s ease-out var(--s) forwards,fgout .25s ease-in var(--e) forwards}
+.fg[style*="--keep"]{animation:fgin .25s ease-out var(--s) forwards}
+.fg .ps{animation-delay:var(--s)}
+@keyframes fgin{from{opacity:0;visibility:visible}to{opacity:1;visibility:visible}}
+@keyframes fgout{from{opacity:1;visibility:visible}to{opacity:0;visibility:hidden}}
+.fglabel{position:absolute;left:50%;top:-13px;transform:translateX(-50%);white-space:nowrap;z-index:2;font-size:.78rem;
+padding:2px 10px;border-radius:999px;background:#0a2a2e;border:1px solid rgba(94,234,212,.7);color:#ccfbf1}
+.fbanner{position:absolute;left:8%;right:8%;top:50%;z-index:3;transform:translateY(-50%);text-align:center;
+padding:14px 10px;border-radius:14px;background:rgba(10,8,20,.92);border:2px solid #ffc43c;color:#ffe8a3;
+font-family:var(--head);font-size:1.7rem;letter-spacing:.04em;opacity:0;visibility:hidden;
+box-shadow:0 0 40px rgba(255,196,60,.45);animation:fbin .4s cubic-bezier(.2,.9,.3,1.4) var(--b) forwards,
+fgout .3s ease-in var(--e) forwards}
+.fbanner small{display:block;font-size:.85rem;color:#e5e7eb;letter-spacing:.1em}
+@keyframes fbin{from{opacity:0;visibility:visible;transform:translateY(-50%) scale(.5)}
+to{opacity:1;visibility:visible;transform:translateY(-50%) scale(1)}}
+@media (max-width:440px){.pm{--c:52px;padding:8px}.pm svg{inset:8px;width:calc(100% - 16px);height:calc(100% - 16px)}
+.fg{padding:8px}.fglabel{font-size:.68rem}.fbanner{font-size:1.3rem}}
 """
 PREMIUM_COLOURS = ("#ffc43c", "#5eead4", "#f472b6", "#86efac", "#93c5fd", "#fdba74", "#c4b5fd", "#fca5a5")
 UNIT, UGAP = 100, 10                    # the line overlay's own units: a cell is 100, the gap between reels 10
@@ -254,51 +272,114 @@ def _premium_centre(reel: int, row: int) -> tuple[int, int]:
     return reel * (UNIT + UGAP) + UNIT // 2, row * UNIT + UNIT // 2
 
 
-def premium_page(site, casino, base, uid, *, bet=None, spin=None, error="", before=None) -> web.Response:
-    reels_n, rows_n = g.PREMIUM_REELS, g.PREMIUM_ROWS
-    hits: set[tuple[int, int]] = set()
-    if spin:
-        hits = {(reel, g.PREMIUM_LINES[w["line"]][reel]) for w in spin.lines for reel in range(w["count"])}
-        if spin.scatter_pays:
-            hits |= {(r, k) for r, col in enumerate(spin.grid) for k, c in enumerate(col) if c == g.PREMIUM_SCATTER[0]}
-    reels = []
-    for reel in range(reels_n):
-        final = spin.grid[reel] if spin else [FX.choice(g.PREMIUM_ALL) for _ in range(rows_n)]
-        fillers = [FX.choice(g.PREMIUM_ALL) for _ in range(12 + 3 * reel)] if spin else []
+FREE_SHOWN = 30                         # free games animated on the page (more: listed in the result)
+
+
+def _premium_hits(spin) -> set[tuple[int, int]]:
+    hits = {(reel, g.PREMIUM_LINES[w["line"]][reel]) for w in spin.lines for reel in range(w["count"])}
+    if spin.scatter_pays or spin.awarded:
+        hits |= {(r, k) for r, col in enumerate(spin.grid) for k, c in enumerate(col) if c == g.PREMIUM_SCATTER[0]}
+    return hits
+
+
+def _premium_reels(grid, hits, *, fillers: int = 0, speed=None) -> str:
+    """Five reels ending on `grid`. speed(reel) -> seconds that reel spins; None = standing still."""
+    out = []
+    for reel, final in enumerate(grid):
+        spin_past = [FX.choice(g.PREMIUM_ALL) for _ in range(fillers + (fillers // 4 + 1) * reel)] if speed else []
         cells = []
-        for i, short in enumerate(fillers + list(final)):
-            row = i - len(fillers)                    # 0–3: the result; below 0: a filler that spins past
+        for i, short in enumerate(spin_past + list(final)):
+            row = i - len(spin_past)                    # 0–3: the result; below 0: a filler that spins past
             cls = " ".join(c for c in ("sc" if short == g.PREMIUM_SCATTER[0] else "",
                                        "hit" if row >= 0 and (reel, row) in hits else "") if c)
             cells.append(f'<div class="{cls}">{_item_img(short, g.PREMIUM_NAMES.get(short, "") if row >= 0 else "")}'
                          f'</div>')
-        cells = "".join(cells)
-        style = (f' style="--n:{len(fillers)};--d:{SPIN * (0.55 + 0.11 * reel):.2f}s"' if spin
-                 else ' style="animation:none"')
-        reels.append(f'<div class="pr"><div class="ps"{style}>{cells}</div></div>')
+        style = (f' style="--n:{len(spin_past)};--d:{speed(reel):.2f}s"' if speed else ' style="animation:none"')
+        out.append(f'<div class="pr"><div class="ps"{style}>{"".join(cells)}</div></div>')
+    return "".join(out)
+
+
+def _premium_lines_svg(spin, limit: int = 12) -> str:
+    if not spin.lines:
+        return ""
+    w = g.PREMIUM_REELS * UNIT + (g.PREMIUM_REELS - 1) * UGAP
+    polys = []
+    for j, win in enumerate(sorted(spin.lines, key=lambda x: -x["pays"])[:limit]):
+        pts = " ".join("%d,%d" % _premium_centre(r, row) for r, row in enumerate(g.PREMIUM_LINES[win["line"]]))
+        polys.append(f'<polyline pathLength="1000" points="{pts}" style="--i:{j};stroke:'
+                     f'{PREMIUM_COLOURS[j % len(PREMIUM_COLOURS)]}"/>')
+    return (f'<svg viewBox="0 0 {w} {g.PREMIUM_ROWS * UNIT}" preserveAspectRatio="none" aria-hidden="true">'
+            + "".join(polys) + "</svg>")
+
+
+def _premium_win_items(spin, factor: int = 1, limit: int = 8) -> list[str]:
+    items = []
+    for j, win in enumerate(sorted(spin.lines, key=lambda x: -x["pays"])[:limit]):
+        items.append(f'<li><span class="dot" style="background:{PREMIUM_COLOURS[j % len(PREMIUM_COLOURS)]}">'
+                     f'</span>Line {win["line"] + 1}: {win["count"]}× {esc(g.PREMIUM_NAMES[win["symbol"]])} – '
+                     f'{g.fmt_multiplier(factor * win["pays"] * 100 // len(g.PREMIUM_LINES))}× bet</li>')
+    if len(spin.lines) > limit:
+        items.append(f'<li class="muted">… and {len(spin.lines) - limit} more lines</li>')
+    if spin.scatter_pays:
+        items.append(f'<li>{spin.scatters}× {esc(g.PREMIUM_SCATTER[1])} anywhere – '
+                     f'{factor * spin.scatter_pays}× bet</li>')
+    return items
+
+
+def _premium_free_layers(casino, spin, bet: int, start: float) -> tuple[str, float]:
+    """The free games, one after another over the machine (each its own reels, lines and glow; CSS times them).
+    -> (html, seconds when the last one has finished)."""
+    layers, now, games, won = [], start, spin.awarded, 0
+    mult = g.PREMIUM_FREE_MULTIPLIER
+    shown = spin.free[:FREE_SHOWN]
+    for k, free in enumerate(shown):
+        games += free.awarded
+        stops = 1.1                                    # the last reel stops after this long
+        lines = min(len(free.lines), 6)
+        end = now + stops + 0.35 + 0.3 * lines + (0.9 if free.multiplier or free.awarded else 0.4)
+        last = k == len(shown) - 1
+        label = (f'🎁 Free game {k + 1}/{games} · wins ×{mult} · won {esc(casino.fmt_points(int(bet * won)))}'
+                 + (f' · +{free.awarded} free games!' if free.awarded else ""))
+        layers.append(
+            f'<div class="fg" style="--s:{now:.2f}s;--e:{end:.2f}s;--t:{now + stops + 0.05:.2f}s'
+            f'{";--keep:1" if last else ""}"><div class="fglabel">{label}</div>'
+            f'{_premium_reels(free.grid, _premium_hits(free), fillers=5, speed=lambda r: 0.55 + 0.12 * r)}'
+            f'{_premium_lines_svg(free, 6)}</div>')
+        won += free.multiplier * mult
+        now = end
+    return "".join(layers), now
+
+
+def premium_page(site, casino, base, uid, *, bet=None, spin=None, error="", before=None) -> web.Response:
+    reels_n, rows_n = g.PREMIUM_REELS, g.PREMIUM_ROWS
     w = reels_n * UNIT + (reels_n - 1) * UGAP
-    lines_svg = ""
-    if spin and spin.lines:
-        polys = []
-        for j, win in enumerate(sorted(spin.lines, key=lambda x: -x["pays"])[:12]):
-            pts = " ".join("%d,%d" % _premium_centre(r, row) for r, row in enumerate(g.PREMIUM_LINES[win["line"]]))
-            polys.append(f'<polyline pathLength="1000" points="{pts}" style="--i:{j};stroke:'
-                         f'{PREMIUM_COLOURS[j % len(PREMIUM_COLOURS)]}"/>')
-        lines_svg = (f'<svg viewBox="0 0 {w} {rows_n * UNIT}" preserveAspectRatio="none" aria-hidden="true">'
-                     + "".join(polys) + "</svg>")
+    base_t = SPIN + 0.1                                # the paid spin's reels have stopped
+    t = base_t if spin else 0
+    extra = ""
+    if spin:
+        machine = (_premium_reels(spin.grid, _premium_hits(spin), fillers=12, speed=lambda r: SPIN * (0.55 + 0.11 * r))
+                   + _premium_lines_svg(spin))
+        if spin.free:
+            banner_at = base_t + 0.3 * min(len(spin.lines), 12) + 0.6
+            layers, t = _premium_free_layers(casino, spin, bet or 0, banner_at + 1.6)
+            extra = (f'<div class="fbanner" style="--b:{banner_at:.2f}s;--e:{banner_at + 1.6:.2f}s">'
+                     f'🎁 {spin.awarded} FREE GAMES<small>wins ×{g.PREMIUM_FREE_MULTIPLIER}</small></div>{layers}')
+            t += 0.2
+    else:
+        machine = _premium_reels([[FX.choice(g.PREMIUM_ALL) for _ in range(rows_n)] for _ in range(reels_n)], set())
     wins = ""
     if spin:
-        items = []
-        for j, win in enumerate(sorted(spin.lines, key=lambda x: -x["pays"])[:8]):
-            items.append(f'<li><span class="dot" style="background:{PREMIUM_COLOURS[j % len(PREMIUM_COLOURS)]}">'
-                         f'</span>Line {win["line"] + 1}: {win["count"]}× {esc(g.PREMIUM_NAMES[win["symbol"]])} – '
-                         f'{g.fmt_multiplier(win["pays"] * 100 // len(g.PREMIUM_LINES))}× bet</li>')
-        if len(spin.lines) > 8:
-            items.append(f'<li class="muted">… and {len(spin.lines) - 8} more lines</li>')
-        if spin.scatter_pays:
-            items.append(f'<li>{spin.scatters}× {esc(g.PREMIUM_SCATTER[1])} anywhere – {spin.scatter_pays}× bet</li>')
+        items = _premium_win_items(spin)
+        if spin.awarded:
+            items.append(f'<li>🎁 {spin.scatters}× {esc(g.PREMIUM_SCATTER[1])} – <b>{spin.awarded} free games</b></li>')
+        if spin.free:
+            again = sum(f.awarded for f in spin.free)
+            items.append(f'<li><b>Free games: {len(spin.free)}</b>{f" (+{again} won again)" if again else ""} – won '
+                         f'{esc(casino.fmt_points(int((bet or 0) * spin.free_multiplier)))} '
+                         f'({g.fmt_multiplier(round(spin.free_multiplier * 100))}× bet)</li>')
+            if len(spin.free) > FREE_SHOWN:
+                items.append(f'<li class="muted">The first {FREE_SHOWN} free games were shown.</li>')
         wins = f'<ul class="pwins reveal">{"".join(items)}</ul>' if items else ""
-    t = SPIN + 0.1 if spin else 0
     result = _outcome(casino, spin.payout, bet) if spin else ""
     rows = "".join(
         f"<tr><td>{_item_img(short)}{esc(name)}</td>"
@@ -306,6 +387,8 @@ def premium_page(site, casino, base, uid, *, bet=None, spin=None, error="", befo
         + "</tr>" for short, name, _, pays in reversed(g.PREMIUM_SYMBOLS))
     scatter = " · ".join(f"{least}{'+' if least == g.PREMIUM_SCATTER_PAYS[0][0] else ''}: {pays}×"
                          for least, pays in reversed(g.PREMIUM_SCATTER_PAYS))
+    free_rule = " · ".join(f"{least}{'+' if least == g.PREMIUM_FREE_GAMES[0][0] else ''}: {games}"
+                           for least, games in reversed(g.PREMIUM_FREE_GAMES))
     mini = "".join(
         f'<div><svg viewBox="0 0 {w} {rows_n * UNIT}" aria-hidden="true">'
         + "".join(f'<circle cx="{cx}" cy="{cy}" r="14" fill="rgba(255,255,255,.25)"/>'
@@ -314,15 +397,19 @@ def premium_page(site, casino, base, uid, *, bet=None, spin=None, error="", befo
           f'fill="none" stroke="#ffc43c" stroke-width="14" stroke-linejoin="round"/></svg>{n + 1}</div>'
         for n, line in enumerate(g.PREMIUM_LINES))
     body = (_balance(casino, uid, base, before=before, t=t) + notice(error, "bad")
-            + f'<div class="card" style="--t:{t:.2f}s"><div class="pm">{"".join(reels)}{lines_svg}</div>{result}{wins}'
+            + f'<div class="card" style="--t:{t:.2f}s"><div class="pm" style="--t:{base_t if spin else 0:.2f}s">'
+              f'{machine}{extra}</div>{result}{wins}'
               f'<form method="post" action="{base}/casino/premium_slots">{_bet_field(casino, bet)}'
               f'{_button("💎 Spin", bool(spin))}</form>'
               f'<p class="muted">Your bet is shared over 20 lines. 3, 4 or 5 of a kind from the left reel on a line '
               f'pay – every winning line counts.</p></div>'
             + f'<div class="card"><h2>Pays (× your bet)</h2><table class="pay"><tr><th></th><th class="r">3</th>'
               f'<th class="r">4</th><th class="r">5</th></tr>{rows}</table>'
-              f'<p>{_item_img(g.PREMIUM_SCATTER[0])} <b>{esc(g.PREMIUM_SCATTER[1])}</b> pays anywhere on the reels: '
-              f'{esc(scatter)} × your bet.</p><p class="muted">Return to player 95 %.</p>'
+              f'<h2>{_item_img(g.PREMIUM_SCATTER[0])} {esc(g.PREMIUM_SCATTER[1])} – scatter &amp; free games</h2>'
+              f'<p>Pays anywhere on the reels: {esc(scatter)} × your bet.</p>'
+              f'<p>3 or more start <b>free games</b> ({esc(free_rule)}). Free games cost nothing and every win in them '
+              f'counts <b>×{g.PREMIUM_FREE_MULTIPLIER}</b>. Supply Signals in free games pay too and add more free '
+              f'games.</p><p class="muted">Return to player 90 %.</p>'
               f'<h2>The 20 lines</h2><div class="plines">{mini}</div></div>')
     return _page(site, base, "Premium slots", body, css=PREMIUM_CSS)
 

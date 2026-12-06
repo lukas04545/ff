@@ -30,7 +30,7 @@ from support.poker import PokerError
 
 GAMES = {           # id -> (name, icon, line shown under it)
     "slots": ("Slots", "🎰", "Return to player 95 %"),
-    "premium_slots": ("Premium slots", "💎", "5 reels × 4 rows, 20 lines · Return to player 95 %"),
+    "premium_slots": ("Premium slots", "💎", "5 × 4 reels, 20 lines, free games · Return to player 90 %"),
     "coinflip": ("Coin flip", "🪙", "Return to player 95 %"),
     "dice": ("Dice", "🎲", "Return to player 95 %"),
     "roulette": ("Roulette", "🎡", "Return to player 97.3 %"),
@@ -52,6 +52,11 @@ HORSE_CHOICES = [app_commands.Choice(name=f"{i + 1}. {name} – {chance} % chanc
                                           f"{games.fmt_multiplier(round(float(games.horse_pays(i)) * 100))}×",
                                      value=i)
                  for i, (name, _, chance) in enumerate(games.HORSES)]
+def fmt_mult(m) -> str:
+    """A win × the bet (a fraction) for showing: at most 2 decimals."""
+    return games.fmt_multiplier(round(m * 100))
+
+
 AGAIN = {"plinko": ("Drop again", "🔻"), "slots": ("Spin again", "🎰"), "premium_slots": ("Spin again", "💎"), "coinflip": ("Flip again", "🪙"),
          "dice": ("Roll again", "🎲"), "roulette": ("Spin again", "🎡"), "race": ("Race again", "🏇")}
 
@@ -115,7 +120,7 @@ class BlackjackView(discord.ui.View):
 class Casino(Plugin):
     NAME = "Casino"
     ICON = "🎰"
-    DESCRIPTION = ("Players gamble their points on the player website: slots, premium slots (5 × 4, Rust items), coin flip, "
+    DESCRIPTION = ("Players gamble their points on the player website: slots, premium slots (5 × 4, Rust items, free games – 90 %), coin flip, "
                    "dice and horse racing (95 % RTP), "
                    "European roulette (97.3 %), blackjack with real rules (≈ 99.5 %), Plinko (97.5 %) and poker tables. Play money only – points "
                    "can't be bought or cashed out. Needs the Player website and player login.")
@@ -408,8 +413,8 @@ class Casino(Plugin):
         return spin
 
     @staticmethod
-    def premium_summary(spin: games.PremiumSpin, limit: int = 6) -> str:
-        """The wins of a premium spin as text lines (biggest first)."""
+    def premium_lines(spin: games.PremiumSpin, limit: int = 6) -> list[str]:
+        """The wins of one premium spin as text lines (biggest first)."""
         rows = []
         for win in sorted(spin.lines, key=lambda w: -w["pays"])[:limit]:
             rows.append(f"Line {win['line'] + 1}: {win['count']}× **{games.PREMIUM_NAMES[win['symbol']]}** – "
@@ -418,7 +423,23 @@ class Casino(Plugin):
             rows.append(f"… and {len(spin.lines) - limit} more lines")
         if spin.scatter_pays:
             rows.append(f"{spin.scatters}× **{games.PREMIUM_SCATTER[1]}** anywhere – {spin.scatter_pays}× bet")
-        return "\n".join(rows) or "No winning line this time."
+        return rows
+
+    def premium_summary(self, spin: games.PremiumSpin, bet: int, *, free: bool = True) -> str:
+        """A premium round as text: the paid spin's wins, the free games it started and (free=True) what they won."""
+        rows = self.premium_lines(spin) or ["No winning line this time."]
+        if spin.awarded:
+            rows.append(f"🎁 **{spin.scatters} {games.PREMIUM_SCATTER[1]}s – {spin.awarded} FREE GAMES** "
+                        f"(wins ×{games.PREMIUM_FREE_MULTIPLIER})")
+        if free and spin.free:
+            extra = sum(f.awarded for f in spin.free)
+            best = max(spin.free, key=lambda f: f.multiplier)
+            rows.append(f"Free games played: **{len(spin.free)}**{f' (+{extra} won again)' if extra else ''} – "
+                        f"won **{self.fmt_points(int(bet * spin.free_multiplier))}** "
+                        f"({fmt_mult(spin.free_multiplier)}× bet)")
+            if best.multiplier:
+                rows.append(f"Best free game: {fmt_mult(best.multiplier * games.PREMIUM_FREE_MULTIPLIER)}× bet")
+        return "\n".join(rows)
 
     def play_coinflip(self, user_id: int, bet: int, pick: str) -> tuple[str, int]:
         if pick not in ("heads", "tails"):
@@ -569,7 +590,7 @@ class Casino(Plugin):
         await self.discord_quick(interaction, "slots", bet)
 
     @app_commands.command(name="premiumslots",
-                          description="Premium slots: 5 reels × 4 rows of Rust items, 20 lines (95 % return to player).")
+                          description="Premium slots: 5 × 4 reels of Rust items, 20 lines, free games (90 % RTP).")
     @app_commands.guild_only()
     @app_commands.describe(bet="Points to bet (shared over the 20 lines)")
     async def premium_command(self, interaction: discord.Interaction, bet: app_commands.Range[int, 1, 100_000_000]):
@@ -625,9 +646,9 @@ class Casino(Plugin):
                 from support.premium_slots_image import premium_gif
                 spin = self.play_premium(uid, bet)
                 payout = spin.payout
-                render = (premium_gif, spin.grid, spin.lines, spin.scatter_pays > 0)
+                render = (premium_gif, spin)
                 head = f"bet {self.fmt_points(bet)} · 20 lines"
-                body = self.premium_summary(spin)
+                body = self.premium_summary(spin, bet)
             elif game == "coinflip":
                 pick = choice[0]
                 side, payout = self.play_coinflip(uid, bet, pick)
@@ -675,11 +696,37 @@ class Casino(Plugin):
             await interaction.followup.send(embed=self._game_embed(game, user, head, body, payout, bet, image=""))
             return
         await asyncio.sleep(seconds + 0.3)
+        if game == "premium_slots" and spin.free:
+            msg = await self._premium_free_games(interaction, msg, user, head, spin, bet)
         try:
             await msg.edit(embed=self._game_embed(game, user, head, body, payout, bet),
                            view=PlayAgain(self, uid, game, bet, *choice))
         except discord.HTTPException as exc:
             self.log.debug("%s result: %s", game, exc)
+
+    async def _premium_free_games(self, interaction, msg, user, head: str, spin: games.PremiumSpin, bet: int):
+        """Free games on Discord: the paid spin's message shows what started them, then a second message plays
+        the free games as a GIF. Returns the message the final result goes into."""
+        from support.premium_slots_image import free_games_gif
+        first = self._game_embed("premium_slots", user, head, None)
+        first.description = (f"**{discord.utils.escape_markdown(user.display_name)}** · {head}\n\n"
+                             + self.premium_summary(spin, bet, free=False))
+        try:
+            await msg.edit(embed=first)
+            data, seconds = await asyncio.to_thread(free_games_gif, spin,
+                                                    lambda m: self.fmt_points(int(bet * m)))
+            title = discord.Embed(title=f"🎁 {len(spin.free)} free games – wins ×{games.PREMIUM_FREE_MULTIPLIER}",
+                                  colour=discord.Colour(0x0E7C66),
+                                  description=f"**{discord.utils.escape_markdown(user.display_name)}** · "
+                                              f"playing the free games …")
+            title.set_image(url="attachment://game.gif")
+            free_msg = await interaction.followup.send(embed=title, file=discord.File(io.BytesIO(data), "game.gif"),
+                                                       wait=True)
+        except Exception as exc:          # the round is settled already – the result goes into the first message
+            self.log.warning("premium free games picture: %s", exc)
+            return msg
+        await asyncio.sleep(seconds + 0.3)
+        return free_msg
 
     # ------------------------------------------------------------ Blackjack on Discord (buttons)
 
