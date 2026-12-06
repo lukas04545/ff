@@ -881,7 +881,10 @@ roles or users in `ADMIN_ROLE_IDS`/`ADMIN_USER_IDS`. Discord's own permissions s
 "Administrator" deliberately do **not** count automatically there. On top of that, **owner IDs**
 (`OWNER_USER_IDS`, plus one built-in owner) are **always** admin no matter their roles, the AIs
 address them as **"Master"**, and the management AI follows their orders directly without asking for
-a confirmation click – the safety limits enforced by the bot itself (blocked console commands, never
+a confirmation click. **Giving and taking Discord roles** through the management AI ("give Bob the VIP role
+for 7 days", "take Mod from Alice") is only possible for owners and the **Discord server's owner** (who
+confirms each change with a click; roles with admin rights are flagged, roles above the bot's own role
+can't be given) – the safety limits enforced by the bot itself (blocked console commands, never
 editing code, no mass pings / `@everyone`) still apply to everyone. `/mod` and `/giveaway`, on the
 other hand, only affect Discord and therefore use the normal **Discord permissions** (just like
 Discord itself).

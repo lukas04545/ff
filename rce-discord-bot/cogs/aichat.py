@@ -200,8 +200,8 @@ class AIChat(commands.Cog):
         """The management AI for admins (it can act – risky things still need their ✅), if it's available."""
         import saas_mode
         manager = self.bot.get_cog("ManagerAI")
-        if manager is None or manager.ai is None or not is_admin(self.bot, member) \
-                or not saas_mode.manager_ai_in_discord():
+        if manager is None or manager.ai is None or not saas_mode.manager_ai_in_discord() \
+                or not (is_admin(self.bot, member) or getattr(manager, "role_master", lambda m: False)(member)):
             return None
         return manager
 
