@@ -33,6 +33,7 @@ LOCKED_SETTINGS = frozenset({
     "AUTO_UPDATE", "AUTO_UPDATE_REPO", "AUTO_UPDATE_BRANCH", "AUTO_UPDATE_INTERVAL",
     "FULL_BACKUP_ENABLED", "DB_ENCRYPTION", "BACKUP_INCLUDE_ENV",
     "DEEPSEEK_API_KEY",                                # AI is an add-on: the key comes from the control plane
+    "BRIDGE_SECRET", "BRIDGE_PEER_URL", "BRIDGE_PORT", "BRIDGE_HOST",   # no own ports / calls to other local bots
 })
 
 

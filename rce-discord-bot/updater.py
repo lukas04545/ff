@@ -42,6 +42,7 @@ log = logging.getLogger("rce.updater")
 
 BASE_DIR = Path(__file__).resolve().parent
 SUBDIR = "rce-discord-bot"                   # the bot's folder inside the repository
+SHARED = ("bridge",)                         # shared folders from the repository root, installed next to the bot
 STATE_FILE = Path("data") / "update_state.json"
 # Never written or deleted by the updater (relative to the bot folder; folders end with "/")
 PROTECTED = (".env", "PUBLIC_LINK.txt", "data/", "servers/", "logs/", "bin/", ".venv/", "venv/", ".git/",
@@ -302,10 +303,12 @@ class Updater:
         with zipfile.ZipFile(io.BytesIO(archive)) as zf:
             for info in zf.infolist():
                 parts = info.filename.split("/")
-                # <repo>-<sha>/rce-discord-bot/<path>
-                if info.is_dir() or len(parts) < 3 or parts[1] != SUBDIR:
+                # <repo>-<sha>/rce-discord-bot/<path>, and <repo>-<sha>/bridge/<path> -> bridge/<path>
+                if info.is_dir() or len(parts) < 3 or parts[1] not in (SUBDIR, *SHARED):
                     continue
-                rel = "/".join(parts[2:])
+                if parts[1] in SHARED and "tests" in parts[2:-1]:
+                    continue                 # their tests are not needed in an install
+                rel = "/".join(parts[2:] if parts[1] == SUBDIR else parts[1:])
                 if not rel or ".." in parts or rel.startswith("/"):
                     continue
                 files[rel] = zf.read(info)

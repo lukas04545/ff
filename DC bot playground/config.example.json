@@ -1,0 +1,231 @@
+{
+  "modules": {
+    "core": {
+      "staff_role_ids": []
+    },
+    "welcomer": {
+      "enabled": true,
+      "welcome_channel": 0,
+      "welcome_message": "Welcome {user} to **{server}**! You are member #{count}.",
+      "welcome_embed": true,
+      "welcome_dm": "",
+      "goodbye_channel": 0,
+      "goodbye_message": "**{name}** left the server. We are now {count} members.",
+      "auto_role_ids": [],
+      "bot_role_ids": [],
+      "boost_channel": 0,
+      "boost_message": "💜 Thank you {user} for boosting **{server}**! We now have {boosts} boosts."
+    },
+    "moderation": {
+      "enabled": true,
+      "mod_log_channel": 0,
+      "server_log_channel": 0,
+      "warn_actions": {
+        "3": "timeout:1h",
+        "5": "timeout:1d",
+        "7": "kick"
+      },
+      "automod": true,
+      "block_scam_links": true,
+      "block_invites": false,
+      "blocked_domains": [],
+      "blocked_words": [],
+      "max_mentions": 6,
+      "spam_messages": 6,
+      "spam_seconds": 5,
+      "automod_timeout": "10m",
+      "automod_exempt_role_ids": [],
+      "raid_joins": 10,
+      "raid_seconds": 30,
+      "raid_min_account_days": 0
+    },
+    "levels": {
+      "enabled": true,
+      "xp_min": 15,
+      "xp_max": 25,
+      "cooldown_seconds": 60,
+      "levelup_channel": 0,
+      "levelup_message": "🎉 {user} reached **level {level}**!",
+      "level_roles": {},
+      "keep_old_level_roles": true,
+      "no_xp_channel_ids": [],
+      "no_xp_role_ids": []
+    },
+    "economy": {
+      "enabled": true,
+      "currency": "coins",
+      "message_reward": [
+        1,
+        3
+      ],
+      "message_cooldown": 60,
+      "daily": 100,
+      "work": [
+        20,
+        80
+      ],
+      "work_cooldown_minutes": 60,
+      "drop_chance": 0.0,
+      "drop_amount": [
+        50,
+        150
+      ],
+      "drop_channel_ids": [],
+      "shop": []
+    },
+    "tickets": {
+      "enabled": true,
+      "category_id": 0,
+      "staff_role_ids": [],
+      "log_channel": 0,
+      "panel_title": "🎫 Support",
+      "panel_text": "Need help? Click the button below to open a private ticket.",
+      "welcome": "Hi {user}! Describe your problem – the team will be with you soon.",
+      "max_open_per_user": 1
+    },
+    "reaction_roles": {
+      "enabled": true
+    },
+    "polls": {
+      "enabled": true
+    },
+    "giveaways": {
+      "enabled": true
+    },
+    "suggestions": {
+      "enabled": true,
+      "channel": 0,
+      "create_thread": true
+    },
+    "starboard": {
+      "enabled": true,
+      "channel": 0,
+      "emoji": "⭐",
+      "threshold": 3,
+      "allow_self_star": false,
+      "ignored_channel_ids": []
+    },
+    "voice": {
+      "enabled": true,
+      "create_channel_ids": [],
+      "temp_category_id": 0,
+      "temp_name": "🔊 {name}'s channel",
+      "notify_channel_ids": [],
+      "notify_text_channel": 0,
+      "notify_user_ids": [],
+      "notify_message": "🔔 {user} joined {channel}.",
+      "notify_cooldown_seconds": 300,
+      "voice_role_id": 0
+    },
+    "reminders": {
+      "enabled": true
+    },
+    "automation": {
+      "enabled": true,
+      "timed_messages": [],
+      "auto_publish_channel_ids": [],
+      "auto_thread_channel_ids": [],
+      "auto_thread_name": "Discussion: {title}",
+      "auto_delete": {},
+      "sticky_cooldown_seconds": 15
+    },
+    "channel_stats": {
+      "enabled": true,
+      "channels": {}
+    },
+    "afk": {
+      "enabled": true,
+      "nickname_prefix": "[AFK] "
+    },
+    "ping_guard": {
+      "enabled": true,
+      "ghostping": true,
+      "ghostping_seconds": 120,
+      "protected_user_ids": [],
+      "protected_role_ids": [],
+      "protection_message": "{user}, please don't ping {target} – open a ticket instead.",
+      "protection_warn": false
+    },
+    "fun": {
+      "enabled": true
+    },
+    "info": {
+      "enabled": true,
+      "quotes": true
+    },
+    "games": {
+      "enabled": true,
+      "counting_channel": 0,
+      "guess_reward": 50,
+      "quiz_reward": 25,
+      "quiz_seconds": 20,
+      "quiz_questions": []
+    },
+    "uno": {
+      "enabled": true
+    },
+    "status": {
+      "enabled": true,
+      "statuses": [
+        "watching: {members} members",
+        "playing: /help"
+      ],
+      "rotate_seconds": 60,
+      "status_roles": {}
+    },
+    "roles": {
+      "enabled": true,
+      "colorme_role_ids": [],
+      "nickname_prefixes": {}
+    },
+    "staff": {
+      "enabled": true,
+      "team_list_channel": 0,
+      "team_role_ids": [],
+      "duty_role_id": 0,
+      "duty_log_channel": 0
+    },
+    "admin_tools": {
+      "enabled": true
+    },
+    "birthdays": {
+      "enabled": true,
+      "channel": 0,
+      "message": "🎂 Happy birthday {user}!{age_text}",
+      "role_id": 0,
+      "hour_utc": 8
+    },
+    "modmail": {
+      "enabled": true,
+      "channel": 0,
+      "greeting": "📨 Your message was sent to the team. They will answer here.",
+      "anonymous_staff": false
+    },
+    "invites": {
+      "enabled": true,
+      "log_channel": 0
+    },
+    "faq": {
+      "enabled": true,
+      "entries": [],
+      "auto_answer": false,
+      "auto_answer_channel_ids": [],
+      "cooldown_seconds": 60
+    },
+    "twitch": {
+      "enabled": true,
+      "streamers": [],
+      "channel": 0,
+      "message": "🔴 **{name}** is live: {title}\nhttps://twitch.tv/{login}"
+    },
+    "rce_link": {
+      "enabled": true,
+      "feed_channel": 0,
+      "feed_events": [
+        "player_join",
+        "player_leave",
+        "kill"
+      ]
+    }
+  }
+}
