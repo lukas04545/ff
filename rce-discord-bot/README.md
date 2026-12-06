@@ -1710,6 +1710,15 @@ order (checked every 5 minutes); orders not paid within 3 hours expire and a hel
 the card. If a paid order can't be delivered (e.g. the buyer left the Discord), staff gets an alert and can click
 **Retry delivery** under 💳 Store → Orders. Refunds are done in your PayPal account.
 
+## 🌉 Bridge to a second bot
+
+The repository also contains a second bot, [`DC bot playground`](../DC%20bot%20playground/README.md) (welcome,
+moderation, levels, economy, games, …). With the same `BRIDGE_SECRET` in both bots (web panel → Settings →
+🌉 Bridge) they exchange data through [`../bridge`](../bridge/README.md): the playground bot can show this server's
+status, online players, linked players' stats and leaderboards, gets a live join/leave/kill feed, and this bot can
+ask it for a member's level and coins. Read-only – nothing sent over the bridge can run console commands or give
+items. Events from the other bot arrive as `on_bridge_event(event, data, sender)` for cogs and plugins.
+
 ## Plugins
 
 Features that aren't part of the core come as **plugins**: one Python file each, switched on/off and configured in

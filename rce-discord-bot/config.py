@@ -305,6 +305,11 @@ class Config:
     web_tunnel_token: str     # optional: named tunnel (fixed address)
     web_public_url: str       # optional: fixed address of the named tunnel
     item_image_url: str       # item pictures for the kit builder/website ({shortname}); "off" = none
+    # Bridge to another bot (../bridge, e.g. the "DC bot playground" bot): empty secret = off
+    bridge_secret: str
+    bridge_peer_url: str      # the other bot's bridge address, e.g. http://127.0.0.1:8791
+    bridge_port: int          # this bot's bridge port
+    bridge_host: str
 
     # Automatic updates from GitHub (updater.py)
     auto_update: bool
@@ -570,6 +575,10 @@ def load_config(env_file: str | os.PathLike = ".env") -> Config:
         web_enabled=_bool("WEB_ENABLED", True),
         web_host=_get("WEB_HOST", "127.0.0.1"),
         web_port=_int("WEB_PORT", 8080),
+        bridge_secret=_get("BRIDGE_SECRET").strip(),
+        bridge_peer_url=_get("BRIDGE_PEER_URL").strip(),
+        bridge_port=max(1, min(_int("BRIDGE_PORT", 8790), 65535)),
+        bridge_host=_get("BRIDGE_HOST", "127.0.0.1").strip() or "127.0.0.1",
         web_password=_get("WEB_PASSWORD"),
         web_open_browser=_bool("WEB_OPEN_BROWSER", True),
         web_tunnel=_bool("WEB_TUNNEL", True),
