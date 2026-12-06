@@ -144,7 +144,7 @@ AI_BLOCKED = ("/api/login", "/api/logout", "/api/reauth", "/api/2fa", "/api/pass
 RCON_OFF_NOTE = "RCON switched off by the customer (Settings → RCON)"
 AI_BLOCKED_WRITES = ("/api/servers", "/api/settings/power", "/api/settings/cloudflare-domain", "/api/webshop/giftcards",
                      "/api/webshop/discounts", "/api/plugins/upload",
-                     "/api/plugins/generate", "/api/allplugins/copy")
+                     "/api/plugins/generate", "/api/allplugins/copy", "/api/playground")
 AI_BLOCKED_WRITE_RE = re.compile(r"^/api/plugins/[^/]+(/file/.*)?$")      # delete a plugin, upload plugin files
 # Settings it may never change (besides every secret): access, ports, who is admin, its own permissions
 AI_LOCKED_SETTINGS = {"WEB_PASSWORD", "WEB_PANEL_KNOCK", "WEB_HOST", "WEB_PORT", "WEB_PANEL_PATH", "WEB_ENABLED",
@@ -577,6 +577,10 @@ class WebInterface:
                 r.add_get("/" + self.ws.panel_path + "/{name}", self._app_route)
             return app
         r.add_post("/api/restart", self.restart)
+        r.add_get("/api/playground", self.playground_modules)            # the playground bot (via the bridge)
+        r.add_get("/api/playground/discord", self.playground_discord)
+        r.add_post("/api/playground/modules/{name:[a-z_]{1,40}}/toggle", self.playground_toggle)
+        r.add_post("/api/playground/modules/{name:[a-z_]{1,40}}/set", self.playground_set)
         r.add_get("/api/update", self.update_info)
         r.add_post("/api/update/check", self.update_check)
         r.add_get("/api/console", self.console)
@@ -1174,7 +1178,8 @@ class WebInterface:
         resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         resp.headers["Server"] = "RCE-Bot"                     # no version numbers for scanners
         path = request.path
-        if path.startswith(("/admin", "/static/", "/api/", "/auth")) or path.rstrip("/") == self.panel_path:
+        if path.startswith(("/admin", "/static/", "/api/", "/auth")) or path.rstrip("/") in (
+                self.panel_path, self.panel_path + "/playground"):
             resp.headers["Content-Security-Policy"] = PANEL_CSP
         if path.startswith("/api/"):
             resp.headers.setdefault("Cache-Control", "no-store")
@@ -2166,6 +2171,78 @@ class WebInterface:
         self._audit(f"plugin {pid} deleted")
         return web.json_response({"ok": True})
 
+    # ------------------------------------------------------------ The playground bot's website (bridge)
+
+    async def _playground_page(self, request: web.Request) -> web.Response:
+        """The playground bot's own website at <panel address>/playground – the panel's login and session."""
+        found = self._static_file("playground.html")
+        if found is None:
+            raise web.HTTPNotFound()
+
+        def versioned(m: re.Match) -> str:
+            linked = self._static_file(m[2])
+            return f"{m[1]}?v={linked[1] if linked else '0'}"
+        page = STATIC_LINK.sub(versioned, found[0].decode("utf-8")).replace("{{PANEL}}", html.escape(self.panel_path))
+        resp = conditional(request, page.encode("utf-8"), "text/html", "no-cache", charset="utf-8")
+        resp.set_cookie(GATE_COOKIE, self._gate_value(), max_age=GATE_TTL, httponly=True, samesite="Strict",
+                        secure=self._is_https(request), path="/")
+        return resp
+
+    @staticmethod
+    def _js_safe(value):
+        """Discord IDs don't fit in a JavaScript number: send big integers as text."""
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, int) and abs(value) > 2 ** 53 - 1:
+            return str(value)
+        if isinstance(value, list):
+            return [WebInterface._js_safe(v) for v in value]
+        if isinstance(value, dict):
+            return {k: WebInterface._js_safe(v) for k, v in value.items()}
+        return value
+
+    async def _ask_playground(self, action: str, data: dict | None = None):
+        bridge = getattr(self.bot, "bridge", None) if self.bot is not None else None
+        if bridge is None or not bridge.peer_url:
+            raise ApiError("The playground bot isn't connected to this server.", 409)
+        from cogs.bridge_link import import_bridge
+        mod = import_bridge()
+        try:
+            return await bridge.ask(action, data or {})
+        except (mod.BridgeError if mod else Exception) as e:
+            raise ApiError(f"Playground bot: {e}", 502) from None
+
+    async def playground_modules(self, request: web.Request) -> web.Response:
+        """The playground bot's modules with their settings."""
+        bridge = getattr(self.bot, "bridge", None) if self.bot is not None else None
+        if bridge is None or not bridge.peer_url:
+            return web.json_response({"connected": False, "modules": []})
+        answer = await self._ask_playground("modules")
+        return web.json_response({"connected": True, **self._js_safe(answer)})
+
+    async def playground_discord(self, request: web.Request) -> web.Response:
+        """Channels and roles of the playground bot's Discord servers (for the pickers)."""
+        return web.json_response(self._js_safe(await self._ask_playground("discord_lists")))
+
+    async def playground_toggle(self, request: web.Request) -> web.Response:
+        """Switch a playground module on or off."""
+        name = request.match_info["name"]
+        on = (await self._json(request)).get("enabled")
+        if not isinstance(on, bool):
+            raise ApiError("enabled must be true or false.")
+        answer = await self._ask_playground("module_toggle", {"name": name, "enabled": on})
+        self._audit(f"playground module {name} switched {'on' if on else 'off'}")
+        return web.json_response(self._js_safe(answer))
+
+    async def playground_set(self, request: web.Request) -> web.Response:
+        """Change one setting of a playground module."""
+        name = request.match_info["name"]
+        body = await self._json(request)
+        key = self._text(body, "key", limit=60)
+        answer = await self._ask_playground("module_set", {"name": name, "key": key, "value": body.get("value")})
+        self._audit(f"playground {name}.{key} changed")
+        return web.json_response(self._js_safe(answer))
+
     async def player_website(self, request: web.Request) -> web.StreamResponse:
         return await self.plugin_public(request, pid="website")
 
@@ -2178,6 +2255,8 @@ class WebInterface:
         tail = request.match_info.get("tail", "").strip("/")
         if tail and tail == self.ws.panel_path and request.method == "GET":
             return await self._panel(request)                 # the control panel's secret address
+        if self.ws.panel_path and tail == self.ws.panel_path + "/playground" and request.method == "GET":
+            return await self._playground_page(request)      # the playground bot's website (same login)
         if self.ws.panel_path and tail.startswith(self.ws.panel_path + "/") and request.method == "GET" \
                 and tail[len(self.ws.panel_path) + 1:] in APP_FILES:
             return await self._app_file(request, tail[len(self.ws.panel_path) + 1:])
@@ -2716,6 +2795,7 @@ autocomplete=new-password></label><button>Save and sign in</button></form>""")
         import saas_mode
         return web.json_response({"ok": True, "setup_mode": self.setup_mode, "paused": self._paused(),
                                   "panel_path": self.panel_path,
+                                  "playground": bool(getattr(getattr(self.bot, "bridge", None), "peer_url", "")),
                                   "user": request["user"], "role": request["role"],
                                   "hosted": saas_mode.enabled(), "hidden_views": saas_mode.hidden_views(),
                                   **self._hosted_servers(),
