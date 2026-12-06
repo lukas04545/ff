@@ -4,6 +4,8 @@ Pure game logic, no database: every function gets the bet and a random source an
 (0 = lost; the bet itself is taken before). Return to player (RTP) – checked exactly in tests/test_casino.py:
 
     Slots      95 %      (paytable below: 9 500 of every 10 000 points come back on average)
+    Premium    95.01 %   (5 reels × 4 rows, 20 lines, Rust item symbols + a Supply Signal scatter – exact maths in
+                          premium_rtp())
     Coin flip  95 %      (wins pay 1.9×)
     Dice       95 %      (win chance X % pays 95/X ×)
     Roulette   97.3 %    (European wheel, one zero – the real thing: 36/37)
@@ -76,6 +78,92 @@ def _losing_reels(rng: random.Random) -> list[str]:
         reels = [rng.choice(SLOT_SYMBOLS) for _ in range(3)]
         if len(set(reels)) > 1 and reels.count("🍒") < 2:
             return reels
+
+
+# ------------------------------------------------------------ Premium slots (5 reels × 4 rows, 20 lines)
+
+# Every cell is drawn on its own by weight. A line pays when 3, 4 or 5 of the same symbol sit on it from the left
+# reel on. Pays are × the line bet (bet / 20); the Supply Signal is a scatter – it pays anywhere on the grid, × the
+# whole bet. Cells are independent, so the return is exact: premium_rtp() = 95.01 %.
+PREMIUM_REELS, PREMIUM_ROWS = 5, 4
+PREMIUM_SYMBOLS = (        # (item shortname, name, weight, pays for 3 / 4 / 5 on a line × the line bet)
+    ("wood", "Wood", 27, (15, 40, 150)),
+    ("stones", "Stones", 26, (15, 50, 180)),
+    ("metal.fragments", "Metal fragments", 22, (20, 75, 250)),
+    ("sulfur", "Sulfur", 18, (30, 120, 400)),
+    ("scrap", "Scrap", 13, (50, 200, 750)),
+    ("explosive.satchel", "Satchel charge", 9, (75, 300, 1500)),
+    ("rocket.launcher", "Rocket launcher", 6, (150, 750, 3000)),
+    ("explosive.timed", "Timed explosive (C4)", 4, (300, 1500, 7500)),
+    ("rifle.ak", "Assault rifle", 3, (600, 3000, 15000)),
+)
+PREMIUM_SCATTER = ("supply.signal", "Supply Signal", 5)
+PREMIUM_SCATTER_PAYS = ((6, 100), (5, 50), (4, 8), (3, 2))      # (at least n anywhere, × the whole bet)
+PREMIUM_LINES = (          # the row (0 = top) on each reel
+    (0, 0, 0, 0, 0), (1, 1, 1, 1, 1), (2, 2, 2, 2, 2), (3, 3, 3, 3, 3),
+    (0, 1, 2, 1, 0), (3, 2, 1, 2, 3), (1, 2, 3, 2, 1), (2, 1, 0, 1, 2),
+    (0, 1, 0, 1, 0), (1, 0, 1, 0, 1), (2, 3, 2, 3, 2), (3, 2, 3, 2, 3), (1, 2, 1, 2, 1), (2, 1, 2, 1, 2),
+    (0, 0, 1, 2, 3), (3, 3, 2, 1, 0), (0, 1, 1, 1, 0), (3, 2, 2, 2, 3), (1, 1, 0, 1, 1), (2, 2, 3, 2, 2),
+)
+PREMIUM_PAYS = {short: pays for short, _, _, pays in PREMIUM_SYMBOLS}
+PREMIUM_NAMES = {short: name for short, name, _, _ in PREMIUM_SYMBOLS} | {PREMIUM_SCATTER[0]: PREMIUM_SCATTER[1]}
+PREMIUM_ALL = tuple(short for short, *_ in PREMIUM_SYMBOLS) + (PREMIUM_SCATTER[0],)
+_PREMIUM_WEIGHTS = tuple(w for _, _, w, _ in PREMIUM_SYMBOLS) + (PREMIUM_SCATTER[2],)
+
+
+@dataclass
+class PremiumSpin:
+    grid: list[list[str]]                   # grid[reel][row] = item shortname
+    lines: list[dict]                       # winning lines: {"line": index, "symbol", "count", "pays" (× line bet)}
+    scatters: int
+    scatter_pays: int                       # × the whole bet
+    payout: int
+
+    @property
+    def multiplier(self) -> Fraction:       # the whole win × the bet (before rounding to whole points)
+        return Fraction(sum(w["pays"] for w in self.lines), len(PREMIUM_LINES)) + self.scatter_pays
+
+
+def premium_scatter_pays(count: int) -> int:
+    return next((pays for least, pays in PREMIUM_SCATTER_PAYS if count >= least), 0)
+
+
+def premium_evaluate(grid: list[list[str]]) -> tuple[list[dict], int]:
+    """Winning lines and the number of scatters on a grid."""
+    wins = []
+    for i, rows in enumerate(PREMIUM_LINES):
+        cells = [grid[reel][row] for reel, row in enumerate(rows)]
+        first = cells[0]
+        if first not in PREMIUM_PAYS:
+            continue
+        count = next((k for k, c in enumerate(cells) if c != first), len(cells))
+        if count >= 3:
+            wins.append({"line": i, "symbol": first, "count": count, "pays": PREMIUM_PAYS[first][count - 3]})
+    scatters = sum(col.count(PREMIUM_SCATTER[0]) for col in grid)
+    return wins, scatters
+
+
+def spin_premium(bet: int, rng: random.Random = RNG) -> PremiumSpin:
+    grid = [rng.choices(PREMIUM_ALL, weights=_PREMIUM_WEIGHTS, k=PREMIUM_ROWS) for _ in range(PREMIUM_REELS)]
+    wins, scatters = premium_evaluate(grid)
+    spin = PremiumSpin(grid, wins, scatters, premium_scatter_pays(scatters), 0)
+    m = spin.multiplier
+    spin.payout = fair(bet * m.numerator, m.denominator, rng)
+    return spin
+
+
+def premium_rtp() -> Fraction:
+    """Exact return to player: every line has the same expected win (cells are independent), plus the scatter."""
+    from math import comb
+    total = sum(_PREMIUM_WEIGHTS)
+    line = Fraction(0)
+    for short, _, weight, (p3, p4, p5) in PREMIUM_SYMBOLS:
+        p = Fraction(weight, total)
+        line += p3 * p ** 3 * (1 - p) + p4 * p ** 4 * (1 - p) + p5 * p ** 5
+    cells = PREMIUM_REELS * PREMIUM_ROWS
+    q = Fraction(PREMIUM_SCATTER[2], total)
+    scatter = sum(comb(cells, n) * q ** n * (1 - q) ** (cells - n) * premium_scatter_pays(n) for n in range(cells + 1))
+    return line + scatter       # lines: 20 × (bet / 20) × the line's expected pays = bet × that
 
 
 # ------------------------------------------------------------ Coin flip

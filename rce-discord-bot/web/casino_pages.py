@@ -8,7 +8,7 @@ origin is refused.
 from __future__ import annotations
 
 import random
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from aiohttp import web
 
@@ -204,6 +204,127 @@ def slots_page(site, casino, base, uid, *, bet=None, spin=None, error="", before
             + f'<div class="card"><h2>Pays</h2><table class="pay">{pays}</table>'
               f'<p class="muted">Return to player 95 %.</p></div>')
     return _page(site, base, "Slots", body)
+
+
+# ------------------------------------------------------------ Premium slots (5 reels × 4 rows, 20 lines)
+
+# The reels are columns of Rust item pictures; each spins and stops one after another (CSS only), then the winning
+# cells glow and the winning lines are drawn in, one after another. The cell size (--c) shrinks on phones.
+PREMIUM_CSS = """
+.pm{--c:66px;--g:calc(var(--c)*.1);position:relative;display:flex;gap:var(--g);padding:12px;margin:6px auto 14px;
+width:max-content;max-width:100%;border-radius:16px;background:linear-gradient(#24133d,#0a0814);
+box-shadow:inset 0 0 0 2px rgba(167,139,250,.6),0 0 34px rgba(167,139,250,.28)}
+.pr{width:var(--c);height:calc(var(--c)*4);overflow:hidden;border-radius:10px;background:#15122a;
+box-shadow:inset 0 12px 14px rgba(0,0,0,.55),inset 0 -12px 14px rgba(0,0,0,.55)}
+.ps{display:flex;flex-direction:column;animation:proll var(--d,5s) cubic-bezier(.15,.75,.2,1.02) both;
+will-change:transform}
+@keyframes proll{from{transform:translateY(0)}to{transform:translateY(calc(var(--c) * var(--n) * -1))}}
+.ps>div{height:var(--c);flex:none;display:flex;align-items:center;justify-content:center;border-radius:10px}
+.ps img{width:78%;height:78%;object-fit:contain;filter:drop-shadow(0 2px 3px rgba(0,0,0,.7))}
+.ps>div.sc{background:radial-gradient(circle,rgba(167,139,250,.38),transparent 70%)}
+.ps>div.hit{animation:pglow .6s ease-in-out var(--t,0s) 7 alternate forwards}
+@keyframes pglow{from{box-shadow:inset 0 0 0 2px rgba(255,196,60,.55),inset 0 0 10px rgba(255,196,60,.25);
+background:rgba(255,196,60,.06)}to{box-shadow:inset 0 0 0 3px #ffc43c,inset 0 0 24px rgba(255,196,60,.7);
+background:rgba(255,196,60,.16)}}
+.pm svg{position:absolute;inset:12px;width:calc(100% - 24px);height:calc(100% - 24px);pointer-events:none;
+overflow:visible}
+.pm polyline{fill:none;stroke-width:4;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:1000;
+stroke-dashoffset:1000;filter:drop-shadow(0 0 4px rgba(0,0,0,.9));
+animation:pdraw .45s ease-out calc(var(--t,0s) + var(--i,0) * .3s) forwards}
+@keyframes pdraw{to{stroke-dashoffset:0}}
+.pwins{list-style:none;padding:0;margin:4px 0 10px;text-align:center}.pwins li{margin:2px 0}
+.pwins .dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}
+table.pay img{width:34px;height:34px;object-fit:contain;vertical-align:middle;margin-right:6px}
+table.pay td.r{text-align:right}
+.plines{display:grid;grid-template-columns:repeat(auto-fill,minmax(64px,1fr));gap:8px;margin-top:8px}
+.plines div{text-align:center;font-size:.75rem;color:var(--muted)}
+.plines svg{width:100%;height:auto;background:rgba(255,255,255,.04);border-radius:6px}
+@media (max-width:440px){.pm{--c:52px;padding:8px}.pm svg{inset:8px;width:calc(100% - 16px);height:calc(100% - 16px)}}
+"""
+PREMIUM_COLOURS = ("#ffc43c", "#5eead4", "#f472b6", "#86efac", "#93c5fd", "#fdba74", "#c4b5fd", "#fca5a5")
+UNIT, UGAP = 100, 10                    # the line overlay's own units: a cell is 100, the gap between reels 10
+
+
+def _item_img(short: str, alt: str = "") -> str:
+    return (f'<img src="/img/items/{quote(short)}.png?ph=1&amp;s=96&amp;v=2" alt="{esc(alt)}" loading="eager" '
+            f'decoding="async">')
+
+
+def _premium_centre(reel: int, row: int) -> tuple[int, int]:
+    return reel * (UNIT + UGAP) + UNIT // 2, row * UNIT + UNIT // 2
+
+
+def premium_page(site, casino, base, uid, *, bet=None, spin=None, error="", before=None) -> web.Response:
+    reels_n, rows_n = g.PREMIUM_REELS, g.PREMIUM_ROWS
+    hits: set[tuple[int, int]] = set()
+    if spin:
+        hits = {(reel, g.PREMIUM_LINES[w["line"]][reel]) for w in spin.lines for reel in range(w["count"])}
+        if spin.scatter_pays:
+            hits |= {(r, k) for r, col in enumerate(spin.grid) for k, c in enumerate(col) if c == g.PREMIUM_SCATTER[0]}
+    reels = []
+    for reel in range(reels_n):
+        final = spin.grid[reel] if spin else [FX.choice(g.PREMIUM_ALL) for _ in range(rows_n)]
+        fillers = [FX.choice(g.PREMIUM_ALL) for _ in range(12 + 3 * reel)] if spin else []
+        cells = []
+        for i, short in enumerate(fillers + list(final)):
+            row = i - len(fillers)                    # 0–3: the result; below 0: a filler that spins past
+            cls = " ".join(c for c in ("sc" if short == g.PREMIUM_SCATTER[0] else "",
+                                       "hit" if row >= 0 and (reel, row) in hits else "") if c)
+            cells.append(f'<div class="{cls}">{_item_img(short, g.PREMIUM_NAMES.get(short, "") if row >= 0 else "")}'
+                         f'</div>')
+        cells = "".join(cells)
+        style = (f' style="--n:{len(fillers)};--d:{SPIN * (0.55 + 0.11 * reel):.2f}s"' if spin
+                 else ' style="animation:none"')
+        reels.append(f'<div class="pr"><div class="ps"{style}>{cells}</div></div>')
+    w = reels_n * UNIT + (reels_n - 1) * UGAP
+    lines_svg = ""
+    if spin and spin.lines:
+        polys = []
+        for j, win in enumerate(sorted(spin.lines, key=lambda x: -x["pays"])[:12]):
+            pts = " ".join("%d,%d" % _premium_centre(r, row) for r, row in enumerate(g.PREMIUM_LINES[win["line"]]))
+            polys.append(f'<polyline pathLength="1000" points="{pts}" style="--i:{j};stroke:'
+                         f'{PREMIUM_COLOURS[j % len(PREMIUM_COLOURS)]}"/>')
+        lines_svg = (f'<svg viewBox="0 0 {w} {rows_n * UNIT}" preserveAspectRatio="none" aria-hidden="true">'
+                     + "".join(polys) + "</svg>")
+    wins = ""
+    if spin:
+        items = []
+        for j, win in enumerate(sorted(spin.lines, key=lambda x: -x["pays"])[:8]):
+            items.append(f'<li><span class="dot" style="background:{PREMIUM_COLOURS[j % len(PREMIUM_COLOURS)]}">'
+                         f'</span>Line {win["line"] + 1}: {win["count"]}× {esc(g.PREMIUM_NAMES[win["symbol"]])} – '
+                         f'{g.fmt_multiplier(win["pays"] * 100 // len(g.PREMIUM_LINES))}× bet</li>')
+        if len(spin.lines) > 8:
+            items.append(f'<li class="muted">… and {len(spin.lines) - 8} more lines</li>')
+        if spin.scatter_pays:
+            items.append(f'<li>{spin.scatters}× {esc(g.PREMIUM_SCATTER[1])} anywhere – {spin.scatter_pays}× bet</li>')
+        wins = f'<ul class="pwins reveal">{"".join(items)}</ul>' if items else ""
+    t = SPIN + 0.1 if spin else 0
+    result = _outcome(casino, spin.payout, bet) if spin else ""
+    rows = "".join(
+        f"<tr><td>{_item_img(short)}{esc(name)}</td>"
+        + "".join(f"<td class='r'>{g.fmt_multiplier(pay * 100 // len(g.PREMIUM_LINES))}×</td>" for pay in pays)
+        + "</tr>" for short, name, _, pays in reversed(g.PREMIUM_SYMBOLS))
+    scatter = " · ".join(f"{least}{'+' if least == g.PREMIUM_SCATTER_PAYS[0][0] else ''}: {pays}×"
+                         for least, pays in reversed(g.PREMIUM_SCATTER_PAYS))
+    mini = "".join(
+        f'<div><svg viewBox="0 0 {w} {rows_n * UNIT}" aria-hidden="true">'
+        + "".join(f'<circle cx="{cx}" cy="{cy}" r="14" fill="rgba(255,255,255,.25)"/>'
+                  for cx, cy in (_premium_centre(r, k) for r in range(reels_n) for k in range(rows_n)))
+        + f'<polyline points="{" ".join("%d,%d" % _premium_centre(r, row) for r, row in enumerate(line))}" '
+          f'fill="none" stroke="#ffc43c" stroke-width="14" stroke-linejoin="round"/></svg>{n + 1}</div>'
+        for n, line in enumerate(g.PREMIUM_LINES))
+    body = (_balance(casino, uid, base, before=before, t=t) + notice(error, "bad")
+            + f'<div class="card" style="--t:{t:.2f}s"><div class="pm">{"".join(reels)}{lines_svg}</div>{result}{wins}'
+              f'<form method="post" action="{base}/casino/premium_slots">{_bet_field(casino, bet)}'
+              f'{_button("💎 Spin", bool(spin))}</form>'
+              f'<p class="muted">Your bet is shared over 20 lines. 3, 4 or 5 of a kind from the left reel on a line '
+              f'pay – every winning line counts.</p></div>'
+            + f'<div class="card"><h2>Pays (× your bet)</h2><table class="pay"><tr><th></th><th class="r">3</th>'
+              f'<th class="r">4</th><th class="r">5</th></tr>{rows}</table>'
+              f'<p>{_item_img(g.PREMIUM_SCATTER[0])} <b>{esc(g.PREMIUM_SCATTER[1])}</b> pays anywhere on the reels: '
+              f'{esc(scatter)} × your bet.</p><p class="muted">Return to player 95 %.</p>'
+              f'<h2>The 20 lines</h2><div class="plines">{mini}</div></div>')
+    return _page(site, base, "Premium slots", body, css=PREMIUM_CSS)
 
 
 def coinflip_page(site, casino, base, uid, *, bet=None, pick="heads", side=None, payout=0, error="", before=None):
@@ -784,7 +905,7 @@ def race_page(site, casino, base, uid, *, bet=None, horse=0, race=None, error=""
     return _page(site, base, "Horse racing", body, css=RACE_CSS)
 
 
-PAGES = {"slots": slots_page, "coinflip": coinflip_page, "dice": dice_page, "roulette": roulette_page,
+PAGES = {"slots": slots_page, "premium_slots": premium_page, "coinflip": coinflip_page, "dice": dice_page, "roulette": roulette_page,
          "blackjack": blackjack_page, "race": race_page}
 
 
@@ -828,6 +949,9 @@ async def handle(site, casino, request, base: str, path: str) -> web.Response:
         if sub == "slots":
             spin = casino.play_slots(uid, bet or 0)
             return slots_page(site, casino, base, uid, bet=bet, spin=spin, before=before)
+        if sub == "premium_slots":
+            spin = casino.play_premium(uid, bet or 0)
+            return premium_page(site, casino, base, uid, bet=bet, spin=spin, before=before)
         if sub == "coinflip":
             pick = str(form.get("pick", "heads"))
             side, payout = casino.play_coinflip(uid, bet or 0, pick)
