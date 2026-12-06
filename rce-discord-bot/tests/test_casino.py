@@ -718,7 +718,7 @@ def test_racing_through_the_plugin_and_the_website(casino_env):
 # ------------------------------------------------------------ Premium slots (5 × 4, 20 lines)
 
 def test_premium_slots_rtp_and_lines():
-    assert abs(g.premium_rtp() - Fraction(95, 100)) < Fraction(1, 5000)          # 95.01 %, exact maths
+    assert abs(g.premium_rtp() - Fraction(90, 100)) < Fraction(1, 50000)         # 89.9985 %, exact maths
     assert len(g.PREMIUM_LINES) == 20 and len(set(g.PREMIUM_LINES)) == 20
     assert all(len(line) == g.PREMIUM_REELS and all(0 <= r < g.PREMIUM_ROWS for r in line) for line in g.PREMIUM_LINES)
     from pathlib import Path
@@ -732,13 +732,43 @@ def test_premium_slots_rtp_and_lines():
             ["rifle.ak", "stones", "wood", "scrap"]]
     wins, scatters = g.premium_evaluate(grid)
     top = [w for w in wins if w["line"] == 0]
-    assert top == [{"line": 0, "symbol": "rifle.ak", "count": 3, "pays": 600}]   # stops at the 4th reel
-    assert scatters == 3 and g.premium_scatter_pays(3) == 2 and g.premium_scatter_pays(9) == 100
-    spin = g.PremiumSpin(grid, top, 3, 2, 0)
-    assert spin.multiplier == Fraction(600, 20) + 2                               # 30× + 2× the bet
+    assert top == [{"line": 0, "symbol": "rifle.ak", "count": 3, "pays": 400}]   # stops at the 4th reel
+    assert scatters == 3 and g.premium_scatter_pays(3) == 1 and g.premium_scatter_pays(9) == 50
+    assert [g.premium_free_games(n) for n in (2, 3, 4, 5, 9)] == [0, 8, 12, 15, 15]
+    spin = g.PremiumSpin(grid, top, 3, 1, 0)
+    assert spin.multiplier == Fraction(400, 20) + 1                               # 20× + 1× the bet
     rng = random.Random(3)
-    total = sum(g.spin_premium(100, rng).payout for _ in range(20000))
-    assert 0.75 < total / 2_000_000 < 1.2                                         # high variance – just sane
+    spins = [g.spin_premium(100, rng) for _ in range(20000)]
+    assert 0.7 < sum(x.payout for x in spins) / 2_000_000 < 1.15                 # high variance – just sane
+    started = [x for x in spins if x.awarded]
+    assert 150 < len(started) < 500                                               # about 1 spin in 64
+    assert all(x.free for x in started) and not any(x.free for x in spins if not x.awarded)
+
+
+def test_premium_free_games_play_out_and_pay_double(monkeypatch):
+    from itertools import chain, repeat
+    signal, ak = g.PREMIUM_SCATTER[0], "rifle.ak"
+    start = [[signal, "wood", "stones", "sulfur"], [signal, "stones", "wood", "scrap"],
+             [signal, "wood", "stones", "scrap"], ["wood", "scrap", "sulfur", "stones"], ["stones"] * 4]
+    retrigger = [[signal, "wood", "stones", "sulfur"], [signal, "stones", "wood", "scrap"],
+                 [signal, "wood", "stones", "scrap"], ["wood", "scrap", "sulfur", "stones"], ["sulfur"] * 4]
+    win = [[ak, "wood", "stones", "sulfur"], [ak, "stones", "wood", "scrap"], [ak, "wood", "stones", "scrap"],
+           ["wood", "scrap", "sulfur", "stones"], ["stones"] * 4]
+    blank = [["wood", "stones", "sulfur", "scrap"], ["stones", "wood", "scrap", "sulfur"],
+             ["sulfur", "scrap", "wood", "stones"], ["scrap", "sulfur", "stones", "wood"], ["sulfur"] * 4]
+    grids = chain([start, retrigger, win], repeat(blank))       # 8 free games, the first adds 8 more
+    columns = (col for grid in grids for col in grid)
+    monkeypatch.setattr(g.RNG, "choices", lambda population, weights=None, k=1: list(next(columns)))
+    spin = g.spin_premium(100)
+    assert spin.awarded == 8 and len(spin.free) == 16 and spin.free[0].awarded == 8
+    def worth(grid):
+        lines, scatters = g.premium_evaluate(grid)
+        return Fraction(sum(x["pays"] for x in lines), 20) + g.premium_scatter_pays(scatters)
+    assert spin.multiplier == worth(start)
+    assert worth(win) >= 20                                                       # AK×3 on the top line: 20×
+    expected = worth(retrigger) + worth(win) + 14 * worth(blank)
+    assert spin.free_multiplier == 2 * expected                                   # free games pay double
+    assert spin.payout == 100 * (worth(start) + 2 * expected)                     # whole points here
 
 
 def test_premium_slots_plugin_website_and_discord(casino_env, monkeypatch):
@@ -758,7 +788,7 @@ def test_premium_slots_plugin_website_and_discord(casino_env, monkeypatch):
     monkeypatch.setattr(cm.asyncio, "sleep", no_sleep)
     win_grid = [["rifle.ak"] * 4 for _ in range(5)]
     monkeypatch.setattr(g, "spin_premium", lambda bet, rng=None: g.PremiumSpin(
-        win_grid, g.premium_evaluate(win_grid)[0], 0, 0, bet * 15000))
+        win_grid, g.premium_evaluate(win_grid)[0], 0, 0, bet * 10000))
     o = _fake_interaction()
     before = casino.balance(7)
     asyncio.run(casino.discord_quick(o.it, "premium_slots", 10))
@@ -766,8 +796,25 @@ def test_premium_slots_plugin_website_and_discord(casino_env, monkeypatch):
     gif = Image.open(io.BytesIO(file.fp.read()))
     assert gif.format == "GIF" and gif.size == (484, 408) and gif.n_frames > 40 and "20 lines" in embed.description
     final, _, view = o.edits[0]
-    assert "Assault rifle" in final.description and "750× bet" in final.description and "more lines" in final.description
-    assert casino.balance(7) == before - 10 + 150_000 and view.game == "premium_slots"
+    assert "Assault rifle" in final.description and "500× bet" in final.description and "more lines" in final.description
+    assert casino.balance(7) == before - 10 + 100_000 and view.game == "premium_slots" and len(o.sent) == 1
+
+    # free games: a second message plays them, the final result goes there
+    signal = g.PREMIUM_SCATTER[0]
+    start = [[signal, "wood", "stones", "sulfur"]] * 3 + [["scrap"] * 4, ["stones"] * 4]
+    free = [g.PremiumSpin(win_grid, g.premium_evaluate(win_grid)[0], 0, 0)] + \
+        [g.PremiumSpin([["wood", "stones", "sulfur", "scrap"]] * 5, [], 0, 0) for _ in range(7)]
+    monkeypatch.setattr(g, "spin_premium", lambda bet, rng=None: g.PremiumSpin(
+        start, [], 3, 1, bet * 2001, awarded=8, free=free))
+    o = _fake_interaction()
+    asyncio.run(casino.discord_quick(o.it, "premium_slots", 10))
+    assert len(o.sent) == 2 and "8 free games" in o.sent[1][0].title
+    free_gif = Image.open(io.BytesIO(o.sent[1][1].fp.read()))
+    assert free_gif.n_frames > 100
+    first, final = o.edits[0][0], o.edits[-1][0]
+    assert "8 FREE GAMES" in first.description and "won" not in first.description
+    assert "Free games played: **8**" in final.description and "(20000× bet)" in final.description
+    assert isinstance(o.edits[-1][2], cm.PlayAgain)
 
     async def main():
         from web.server import WebInterface
@@ -783,8 +830,12 @@ def test_premium_slots_plugin_website_and_discord(casino_env, monkeypatch):
             assert page.count('class="pr"') == 5 and "/img/items/rifle.ak.png" in page and "The 20 lines" in page
             r = await c.post("/casino/premium_slots", data={"bet": "100"})
             text = await r.text()
-            assert r.status == 200 and text.count('class="pr"') == 5 and "--t:5.10s" in text
-            assert text.count("<polyline pathLength") == 12 and 'class="hit"' in text and "You win" in text
+            assert r.status == 200 and text.count('class="pr"') == 5 + 8 * 5 and 'style="--t:5.10s"' in text
+            assert text.count('class="fg"') == 8 and text.count(";--keep:1\"") == 1 and "8 FREE GAMES" in text
+            assert "Free game 1/8" in text and "Free games: 8" in text and "Return to player 90 %" in text
+            assert text.count("<polyline pathLength") == 6 and 'class="hit"' in text and "You win" in text
+            end = float(re.search(r'<div class="card" style="--t:([\d.]+)s"><div class="pm"', text)[1])
+            assert end > 5.1 + 8 * 1.5                       # the result shows after the last free game
             assert (await c.post("/casino/premium_slots", data={"bet": "100"},
                                  headers={"Origin": "https://evil.example"})).status == 403
             await casino_env.m.save_settings("casino", {"premium_slots": False})

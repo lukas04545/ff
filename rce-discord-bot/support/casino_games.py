@@ -4,8 +4,8 @@ Pure game logic, no database: every function gets the bet and a random source an
 (0 = lost; the bet itself is taken before). Return to player (RTP) – checked exactly in tests/test_casino.py:
 
     Slots      95 %      (paytable below: 9 500 of every 10 000 points come back on average)
-    Premium    95.01 %   (5 reels × 4 rows, 20 lines, Rust item symbols + a Supply Signal scatter – exact maths in
-                          premium_rtp())
+    Premium    90 %      (5 reels × 4 rows, 20 lines, Rust item symbols, a Supply Signal scatter that starts free
+                          games paying double – exact maths in premium_rtp(): 89.9985 %)
     Coin flip  95 %      (wins pay 1.9×)
     Dice       95 %      (win chance X % pays 95/X ×)
     Roulette   97.3 %    (European wheel, one zero – the real thing: 36/37)
@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import random
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fractions import Fraction
 
 RNG = secrets.SystemRandom()          # unpredictable – players can't work out the next result
@@ -83,22 +83,26 @@ def _losing_reels(rng: random.Random) -> list[str]:
 # ------------------------------------------------------------ Premium slots (5 reels × 4 rows, 20 lines)
 
 # Every cell is drawn on its own by weight. A line pays when 3, 4 or 5 of the same symbol sit on it from the left
-# reel on. Pays are × the line bet (bet / 20); the Supply Signal is a scatter – it pays anywhere on the grid, × the
-# whole bet. Cells are independent, so the return is exact: premium_rtp() = 95.01 %.
+# reel on. Pays are × the line bet (bet / 20). The Supply Signal is the scatter: it pays anywhere on the grid (× the
+# whole bet) and 3 or more start FREE GAMES – spins that cost nothing and pay double; Supply Signals in free games
+# pay and add more free games. Cells are independent, so the return is exact: premium_rtp() ≈ 89.9985 % (90 %).
 PREMIUM_REELS, PREMIUM_ROWS = 5, 4
 PREMIUM_SYMBOLS = (        # (item shortname, name, weight, pays for 3 / 4 / 5 on a line × the line bet)
-    ("wood", "Wood", 27, (15, 40, 150)),
-    ("stones", "Stones", 26, (15, 50, 180)),
-    ("metal.fragments", "Metal fragments", 22, (20, 75, 250)),
-    ("sulfur", "Sulfur", 18, (30, 120, 400)),
-    ("scrap", "Scrap", 13, (50, 200, 750)),
-    ("explosive.satchel", "Satchel charge", 9, (75, 300, 1500)),
-    ("rocket.launcher", "Rocket launcher", 6, (150, 750, 3000)),
-    ("explosive.timed", "Timed explosive (C4)", 4, (300, 1500, 7500)),
-    ("rifle.ak", "Assault rifle", 3, (600, 3000, 15000)),
+    ("wood", "Wood", 36, (10, 25, 100)),
+    ("stones", "Stones", 34, (10, 30, 120)),
+    ("metal.fragments", "Metal fragments", 22, (15, 50, 150)),
+    ("sulfur", "Sulfur", 18, (20, 80, 250)),
+    ("scrap", "Scrap", 13, (30, 120, 500)),
+    ("explosive.satchel", "Satchel charge", 9, (50, 200, 1000)),
+    ("rocket.launcher", "Rocket launcher", 6, (100, 500, 2000)),
+    ("explosive.timed", "Timed explosive (C4)", 4, (200, 1000, 5000)),
+    ("rifle.ak", "Assault rifle", 3, (400, 2000, 10000)),
 )
-PREMIUM_SCATTER = ("supply.signal", "Supply Signal", 5)
-PREMIUM_SCATTER_PAYS = ((6, 100), (5, 50), (4, 8), (3, 2))      # (at least n anywhere, × the whole bet)
+PREMIUM_SCATTER = ("supply.signal", "Supply Signal", 4)
+PREMIUM_SCATTER_PAYS = ((6, 50), (5, 20), (4, 5), (3, 1))       # (at least n anywhere, × the whole bet)
+PREMIUM_FREE_GAMES = ((5, 15), (4, 12), (3, 8))                 # (at least n Supply Signals, free games)
+PREMIUM_FREE_MULTIPLIER = 2                                     # wins in free games count double
+PREMIUM_FREE_CAP = 500     # safety stop for retriggers – reaching it is far less likely than 1 in 10^100
 PREMIUM_LINES = (          # the row (0 = top) on each reel
     (0, 0, 0, 0, 0), (1, 1, 1, 1, 1), (2, 2, 2, 2, 2), (3, 3, 3, 3, 3),
     (0, 1, 2, 1, 0), (3, 2, 1, 2, 3), (1, 2, 3, 2, 1), (2, 1, 0, 1, 2),
@@ -117,15 +121,29 @@ class PremiumSpin:
     lines: list[dict]                       # winning lines: {"line": index, "symbol", "count", "pays" (× line bet)}
     scatters: int
     scatter_pays: int                       # × the whole bet
-    payout: int
+    payout: int = 0                         # the whole round in points (base spin + free games), rounded fairly
+    awarded: int = 0                        # free games this spin starts (or adds, in free games)
+    free: list[PremiumSpin] = field(default_factory=list)      # the free games of a base spin, in order
 
     @property
-    def multiplier(self) -> Fraction:       # the whole win × the bet (before rounding to whole points)
+    def multiplier(self) -> Fraction:       # this one spin's win × the bet (free games: before doubling)
         return Fraction(sum(w["pays"] for w in self.lines), len(PREMIUM_LINES)) + self.scatter_pays
+
+    @property
+    def free_multiplier(self) -> Fraction:  # everything the free games won × the bet (doubling included)
+        return sum((f.multiplier for f in self.free), Fraction(0)) * PREMIUM_FREE_MULTIPLIER
+
+    @property
+    def total_multiplier(self) -> Fraction:
+        return self.multiplier + self.free_multiplier
 
 
 def premium_scatter_pays(count: int) -> int:
     return next((pays for least, pays in PREMIUM_SCATTER_PAYS if count >= least), 0)
+
+
+def premium_free_games(count: int) -> int:
+    return next((games for least, games in PREMIUM_FREE_GAMES if count >= least), 0)
 
 
 def premium_evaluate(grid: list[list[str]]) -> tuple[list[dict], int]:
@@ -143,17 +161,29 @@ def premium_evaluate(grid: list[list[str]]) -> tuple[list[dict], int]:
     return wins, scatters
 
 
-def spin_premium(bet: int, rng: random.Random = RNG) -> PremiumSpin:
+def _premium_one(rng: random.Random) -> PremiumSpin:
     grid = [rng.choices(PREMIUM_ALL, weights=_PREMIUM_WEIGHTS, k=PREMIUM_ROWS) for _ in range(PREMIUM_REELS)]
     wins, scatters = premium_evaluate(grid)
-    spin = PremiumSpin(grid, wins, scatters, premium_scatter_pays(scatters), 0)
-    m = spin.multiplier
+    return PremiumSpin(grid, wins, scatters, premium_scatter_pays(scatters), awarded=premium_free_games(scatters))
+
+
+def spin_premium(bet: int, rng: random.Random = RNG) -> PremiumSpin:
+    """One paid spin with all the free games it starts. payout = bet × (spin + 2 × free games), rounded fairly."""
+    spin = _premium_one(rng)
+    left = spin.awarded
+    while left > 0 and len(spin.free) < PREMIUM_FREE_CAP:
+        free = _premium_one(rng)
+        spin.free.append(free)
+        left += free.awarded - 1
+    m = spin.total_multiplier
     spin.payout = fair(bet * m.numerator, m.denominator, rng)
     return spin
 
 
 def premium_rtp() -> Fraction:
-    """Exact return to player: every line has the same expected win (cells are independent), plus the scatter."""
+    """Exact return to player. One spin's expected win R is the same on every line (cells are independent) plus
+    the scatter. A spin starts free games with chance q, on average f of them; each free game can add more the
+    same way, so a start brings f / (1 - q·f) free games in all, each worth 2 × R."""
     from math import comb
     total = sum(_PREMIUM_WEIGHTS)
     line = Fraction(0)
@@ -161,9 +191,17 @@ def premium_rtp() -> Fraction:
         p = Fraction(weight, total)
         line += p3 * p ** 3 * (1 - p) + p4 * p ** 4 * (1 - p) + p5 * p ** 5
     cells = PREMIUM_REELS * PREMIUM_ROWS
-    q = Fraction(PREMIUM_SCATTER[2], total)
-    scatter = sum(comb(cells, n) * q ** n * (1 - q) ** (cells - n) * premium_scatter_pays(n) for n in range(cells + 1))
-    return line + scatter       # lines: 20 × (bet / 20) × the line's expected pays = bet × that
+    s = Fraction(PREMIUM_SCATTER[2], total)
+    scatter = q = awarded = Fraction(0)
+    for n in range(cells + 1):
+        chance = comb(cells, n) * s ** n * (1 - s) ** (cells - n)
+        scatter += chance * premium_scatter_pays(n)
+        if premium_free_games(n):
+            q += chance
+            awarded += chance * premium_free_games(n)
+    one = line + scatter         # lines: 20 × (bet / 20) × a line's expected pays = bet × that
+    f = awarded / q
+    return one + q * f / (1 - q * f) * PREMIUM_FREE_MULTIPLIER * one
 
 
 # ------------------------------------------------------------ Coin flip
