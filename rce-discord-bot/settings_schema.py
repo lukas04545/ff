@@ -66,6 +66,10 @@ FIELDS: list[Field] = [
           help="These roles may use server commands (RCON, kits, in-game kick/ban)."),
     Field("ADMIN_USER_IDS", "Admin users (IDs)", "rights", "ids",
           help="Additional individual users by ID (right-click a user → Copy User ID)."),
+    Field("OWNER_USER_IDS", "Owner users (IDs) – always admin", "rights", "ids",
+          help="These Discord IDs are ALWAYS admins, no matter their roles or the admin list above, and the "
+               "management AI follows their orders directly. For the server owner. (One built-in owner ID is always "
+               "included.)"),
     Field("ALLOW_RAW_RCON", "Allow arbitrary RCON commands (/rcon, console)", "rights", "bool"),
     # Channels
     Field("STATUS_CHANNEL_ID", "Status channel", "channels", "id", pick="text_channel",
