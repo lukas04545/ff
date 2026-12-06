@@ -38,7 +38,7 @@ from support import emote_binds
 from support import console_commands
 from support import teleports as tp
 from support.deepseek import DeepSeekError
-from utils import is_admin, is_owner, owner_ai_note, safe_md
+from utils import format_duration, is_admin, is_owner, owner_ai_note, safe_md
 
 if TYPE_CHECKING:
     from bot import RceBot
@@ -279,6 +279,21 @@ DISCORD_TOOLS = [
                                    "admins/support roles see it"},
          "topic": {"type": "string"}}, ["name"]),
 ]
+# Giving / taking roles: only for the bot owner (BUILTIN_OWNER_IDS / OWNER_USER_IDS) and the Discord server's owner
+ROLE_TOOLS = [
+    _fn("give_role", "Gives a member a Discord role (optionally only for a while). Only the bot owner and the "
+                     "Discord server's owner can use this.",
+        {"member": {"type": "string", "description": "Mention, ID or name of the member"},
+         "role": {"type": "string", "description": "Role name, mention or ID"},
+         "minutes": {"type": "integer", "description": "Only for this long (a timed role), e.g. 1440 = 1 day – "
+                                                      "leave out for good"},
+         "why": {"type": "string", "description": "Short reason"}}, ["member", "role"]),
+    _fn("remove_role", "Takes a Discord role away from a member. Only the bot owner and the Discord server's owner "
+                       "can use this.",
+        {"member": {"type": "string", "description": "Mention, ID or name of the member"},
+         "role": {"type": "string", "description": "Role name, mention or ID"},
+         "why": {"type": "string", "description": "Short reason"}}, ["member", "role"]),
+]
 MAX_DISCORD_CREATES = 25                     # per request
 CONSOLE_TOOL = _fn("run_console_command", "Runs a Rust console command on the server. Admin must confirm.",
                    {"command": {"type": "string"}, "why": {"type": "string", "description": "Short reason"}},
@@ -305,6 +320,7 @@ WEB_TOOLS = [
          "why": {"type": "string", "description": "Short reason, shown to the admin"}}, ["method", "path"]),
 ]
 CONFIRM_TOOLS = {"reset_autokit_claims", "delete_custom_kit", "give_kit_to_everyone", "run_console_command",
+                 "give_role", "remove_role",
                  "run_console_loop"}
 
 
@@ -538,6 +554,99 @@ class ManagerAI(commands.Cog):
                                                        read_message_history=True)
         return ow
 
+    async def _role_tool(self, name: str, args: dict, message, who: str) -> dict:
+        """give_role / remove_role – only for the bot owner and the Discord server's owner; the admin confirms."""
+        from permcheck import explain_forbidden, main_guild
+        guild = getattr(message, "guild", None) or main_guild(self.bot)
+        author = getattr(message, "author", None)
+        if guild is None:
+            return {"ok": False, "error": "The bot isn't in the Discord server yet."}
+        if author is None or not self.role_master(author, guild):
+            return {"ok": False, "error": "Only the bot owner and the Discord server's owner can give or take roles."}
+        member = await self._find_member(guild, str(args.get("member") or ""))
+        if member is None:
+            return {"ok": False, "error": "Member not found – use their mention or ID (find_member helps)."}
+        role = self._find_role(guild, str(args.get("role") or ""))
+        if role is None:
+            return {"ok": False, "error": "Role not found – list_discord_structure shows the roles."}
+        if role.is_default() or role.managed:
+            return {"ok": False, "error": f"{role.name} can't be given (managed by Discord or an integration)."}
+        me = getattr(guild, "me", None)
+        if me is not None and role >= me.top_role:
+            return {"ok": False, "error": f"{role.name} is above the bot's highest role – drag the bot's role above "
+                                          "it in Server Settings → Roles."}
+        give = name == "give_role"
+        has = role in getattr(member, "roles", [])
+        if give and has and not args.get("minutes"):
+            return {"ok": True, "already": True, "did": f"{member.display_name} already has {role.name}"}
+        if not give and not has:
+            return {"ok": True, "already": True, "did": f"{member.display_name} doesn't have {role.name}"}
+        minutes = max(0, min(int(args.get("minutes") or 0), 525_600))         # up to a year
+        elevated = role.permissions.administrator or role.permissions.manage_guild or role.permissions.manage_roles
+        what = (f"give **{safe_md(member.display_name)}** the role **{safe_md(role.name)}**"
+                + (f" for {format_duration(minutes * 60)}" if give and minutes else "") if give else
+                f"take the role **{safe_md(role.name)}** from **{safe_md(member.display_name)}**")
+        warn = " ⚠️ This role has admin rights." if give and elevated else ""
+        if not await self.confirm(message, f"{what[0].upper()}{what[1:]}?{warn}"):
+            return {"ok": False, "error": "Not confirmed by the admin."}
+        reason = f"Management AI for {author}: {str(args.get('why') or '')[:200]}".strip(": ")
+        try:
+            if give and minutes:
+                timed = self.bot.get_cog("TimedRoles")
+                if timed is None:
+                    return {"ok": False, "error": "Timed roles aren't available."}
+                until = await timed.grant(member, role, minutes, reason=reason, by=f"management AI ({author})")
+                done = f"🏷️ {role.name} → {member.display_name} until <t:{until}:f>"
+            elif give:
+                await member.add_roles(role, reason=reason[:500])
+                done = f"🏷️ {role.name} → {member.display_name}"
+            else:
+                await member.remove_roles(role, reason=reason[:500])
+                timer = self.bot.db.timed_role(guild.id, member.id, role.id)
+                if timer is not None:                                      # no timer left to remove it again
+                    self.bot.db.delete_timed_role(timer["id"])
+                done = f"🏷️ {role.name} taken from {member.display_name}"
+        except discord.Forbidden as exc:
+            return {"ok": False, "error": explain_forbidden(exc, self.bot)}
+        except discord.HTTPException as exc:
+            return {"ok": False, "error": f"Discord error: {exc}"}
+        except Exception as exc:                                          # e.g. a timed role error
+            return {"ok": False, "error": str(exc)}
+        self._audit(who, done.replace("🏷️ ", ""))
+        return {"ok": True, "did": done, "member": f"<@{member.id}>", "role": role.name}
+
+    @staticmethod
+    async def _find_member(guild, text: str):
+        text = text.strip()
+        digits = re.search(r"\d{15,21}", text)
+        if digits:
+            uid = int(digits.group(0))
+            member = guild.get_member(uid)
+            if member is None:
+                try:
+                    member = await guild.fetch_member(uid)
+                except (discord.HTTPException, AttributeError):
+                    member = None
+            return member
+        q = text.lstrip("@").lower()
+        if not q:
+            return None
+        members = list(getattr(guild, "members", []))
+        names = lambda m: [n.lower() for n in (m.name, getattr(m, "display_name", ""),       # noqa: E731
+                                               getattr(m, "global_name", "") or "") if n]
+        exact = [m for m in members if q in names(m)]
+        return exact[0] if len(exact) == 1 else None
+
+    @staticmethod
+    def _find_role(guild, text: str):
+        text = text.strip()
+        q = text.lstrip("@").lower()
+        by_name = discord.utils.find(lambda r: r.name.lower() == q, guild.roles) if q else None
+        digits = re.fullmatch(r"<@&(\d+)>|(\d+)", text)
+        if by_name is None and digits:                   # a role mention or ID (a role can be named "2024" too)
+            return guild.get_role(int(digits.group(1) or digits.group(2)))
+        return by_name
+
     async def _discord_tool(self, name: str, args: dict, message, who: str) -> dict:
         from permcheck import explain_forbidden, main_guild
         guild = getattr(message, "guild", None) or main_guild(self.bot)
@@ -635,7 +744,16 @@ class ManagerAI(commands.Cog):
 
     def tools(self, user=None) -> list[dict]:
         return (TOOLS + DISCORD_TOOLS + ([CONSOLE_TOOL, *LOOP_TOOLS] if getattr(self.bot.config, "manager_ai_console", True) else [])
-                + (WEB_TOOLS if self._web() is not None else []))
+                + (WEB_TOOLS if self._web() is not None else [])
+                + (ROLE_TOOLS if user is not None and self.role_master(user) else []))
+
+    def role_master(self, user, guild=None) -> bool:
+        """May give/take roles through the AI: the bot owner, or the owner of the Discord server."""
+        if is_owner(self.bot, user):
+            return True
+        from permcheck import main_guild
+        guild = guild or getattr(user, "guild", None) or main_guild(self.bot)
+        return guild is not None and getattr(guild, "owner_id", None) == user.id
 
     def _web(self):
         """The admin website (web interface), if it runs and the AI may use it."""
@@ -678,7 +796,7 @@ class ManagerAI(commands.Cog):
             text = re.sub(rf"<@!?{me.id}>", "", text).strip()
         if not text:
             return
-        if not is_admin(self.bot, message.author):
+        if not (is_admin(self.bot, message.author) or self.role_master(message.author, message.guild)):
             return                                   # staff only: everyone else is ignored
         if self.ai is None:
             await message.reply("🧠 The management AI needs the DeepSeek API key (Settings → Tickets/AI).",
@@ -1226,6 +1344,9 @@ class ManagerAI(commands.Cog):
 
         if name in ("list_discord_structure", "create_role", "create_channel"):
             return await self._discord_tool(name, args, message, who)
+
+        if name in ("give_role", "remove_role"):
+            return await self._role_tool(name, args, message, who)
 
         if name == "find_member":
             guild = message.guild

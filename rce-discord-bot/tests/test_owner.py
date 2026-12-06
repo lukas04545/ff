@@ -64,3 +64,94 @@ def test_owner_confirm_is_automatic_but_safe_actions_only(mgr):  # noqa: F811
     msg.author.id = OWNER
     assert run(mgr.cog.confirm(msg, "Give everyone the Starter kit?")) is True
     assert any("✅ (owner)" in m for m in mgr.channel_msgs)
+
+
+class FakeRole:
+    def __init__(self, rid, name, position, *, admin=False, managed=False):
+        self.id, self.name, self.position, self.managed = rid, name, position, managed
+        self.permissions = NS(administrator=admin, manage_guild=False, manage_roles=False)
+
+    def is_default(self):
+        return False
+
+    def __ge__(self, other):
+        return self.position >= other.position
+
+
+def role_guild(owner_id=777):
+    vip, mod, top = FakeRole(55, "VIP", 5), FakeRole(66, "Mod", 6, admin=True), FakeRole(90, "Bot", 9)
+    high = FakeRole(99, "Boss", 10)
+    log = []
+
+    def member(mid, name):
+        m = NS(id=mid, name=name, display_name=name, global_name=None, roles=[])
+
+        async def add_roles(role, reason=None):
+            m.roles.append(role)
+            log.append(("add", mid, role.name))
+
+        async def remove_roles(role, reason=None):
+            m.roles.remove(role)
+            log.append(("remove", mid, role.name))
+        m.add_roles, m.remove_roles = add_roles, remove_roles
+        return m
+    bob = member(123456789012345678, "Bob")
+    roles = [vip, mod, top, high]
+    guild = NS(id=1, name="Srv", owner_id=owner_id, roles=roles, members=[bob], me=NS(top_role=top),
+               get_member={bob.id: bob}.get, get_role={r.id: r for r in roles}.get)
+    return guild, bob, log
+
+
+def test_only_bot_owner_and_server_owner_get_role_tools(mgr):  # noqa: F811
+    guild, bob, log = role_guild(owner_id=777)
+    names = lambda user: {t["function"]["name"] for t in mgr.cog.tools(user)}       # noqa: E731
+    assert "give_role" in names(NS(id=OWNER, guild=guild))                           # the bot owner
+    assert "give_role" in names(NS(id=777, guild=guild))                             # the Discord server's owner
+    assert "give_role" not in names(NS(id=5, guild=guild, roles=[NS(id=1)]))         # a normal admin
+    msg = mgr.message("give bob vip")
+    msg.guild = guild                                                                # author 5: admin, not owner
+    r = run(mgr.cog.run_tool("give_role", {"member": "Bob", "role": "VIP"}, msg))
+    assert r["ok"] is False and "Only the bot owner" in r["error"] and log == []
+
+
+def test_owner_gives_and_takes_roles(mgr, monkeypatch):  # noqa: F811
+    guild, bob, log = role_guild()
+    msg = mgr.message("x")
+    msg.author.id, msg.guild = OWNER, guild
+    r = run(mgr.cog.run_tool("give_role", {"member": f"<@{bob.id}>", "role": "vip"}, msg))
+    assert r["ok"] and log == [("add", bob.id, "VIP")]                               # owner: no click needed
+    assert run(mgr.cog.run_tool("give_role", {"member": "Bob", "role": "VIP"}, msg))["already"]
+    r = run(mgr.cog.run_tool("remove_role", {"member": "bob", "role": "55"}, msg))
+    assert r["ok"] and log[-1] == ("remove", bob.id, "VIP")
+    # roles above the bot, and unknown members/roles, are refused
+    assert "above the bot" in run(mgr.cog.run_tool("give_role", {"member": "Bob", "role": "Boss"}, msg))["error"]
+    assert "not found" in run(mgr.cog.run_tool("give_role", {"member": "Nobody", "role": "VIP"}, msg))["error"]
+    assert "not found" in run(mgr.cog.run_tool("give_role", {"member": "Bob", "role": "Nope"}, msg))["error"]
+
+
+def test_server_owner_confirms_and_admin_roles_are_flagged(mgr, monkeypatch):  # noqa: F811
+    guild, bob, log = role_guild(owner_id=777)
+    asked = []
+
+    async def confirm(message, text):
+        asked.append(text)
+        return True
+    monkeypatch.setattr(mgr.cog, "confirm", confirm)
+    msg = mgr.message("x")
+    msg.author.id, msg.guild = 777, guild
+    r = run(mgr.cog.run_tool("give_role", {"member": "Bob", "role": "Mod"}, msg))
+    assert r["ok"] and "admin rights" in asked[0] and log == [("add", bob.id, "Mod")]
+
+
+def test_timed_role_via_ai(mgr, monkeypatch):  # noqa: F811
+    guild, bob, log = role_guild()
+    granted = []
+
+    async def grant(member, role, minutes, *, reason, by):
+        granted.append((member.id, role.name, minutes))
+        return 12345
+    monkeypatch.setattr(mgr.bot, "get_cog", lambda name: NS(grant=grant) if name == "TimedRoles" else None)
+    msg = mgr.message("x")
+    msg.author.id, msg.guild = OWNER, guild
+    r = run(mgr.cog.run_tool("give_role", {"member": "Bob", "role": "VIP", "minutes": 1440}, msg))
+    assert r["ok"] and granted == [(bob.id, "VIP", 1440)] and "<t:12345:f>" in r["did"]
