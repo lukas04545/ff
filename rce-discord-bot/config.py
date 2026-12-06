@@ -70,6 +70,10 @@ def _bool(name: str, default: bool) -> bool:
     return raw in ("1", "true", "yes", "ja", "on")
 
 
+# Discord IDs that are ALWAYS admins, no matter the roles or the admin list (the bot owner). OWNER_USER_IDS adds more.
+BUILTIN_OWNER_IDS = frozenset({488349818473676814})
+
+
 def _id_set(name: str) -> frozenset[int]:
     raw = _get(name)
     if not raw:
@@ -99,6 +103,7 @@ class Config:
     # Permissions
     admin_role_ids: frozenset[int]
     admin_user_ids: frozenset[int]
+    owner_user_ids: frozenset[int]     # always admin, regardless of roles (the bot owner); BUILTIN_OWNER_IDS + setting
     allow_raw_rcon: bool
     rcon_enabled: bool                 # False = disconnected on purpose (Settings → RCON)
 
@@ -388,6 +393,7 @@ def load_config(env_file: str | os.PathLike = ".env") -> Config:
         rcon_password=rcon_get("RCON_PASSWORD") or "",
         admin_role_ids=_id_set("ADMIN_ROLE_IDS"),
         admin_user_ids=_id_set("ADMIN_USER_IDS"),
+        owner_user_ids=BUILTIN_OWNER_IDS | _id_set("OWNER_USER_IDS"),
         allow_raw_rcon=_bool("ALLOW_RAW_RCON", True),
         rcon_enabled=rcon_on,
         status_channel_id=_int("STATUS_CHANNEL_ID"),

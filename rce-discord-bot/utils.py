@@ -27,10 +27,17 @@ class NotAdmin(app_commands.CheckFailure):
 
 def is_admin(bot: "RceBot", user: discord.abc.User) -> bool:
     cfg = bot.config
+    if user.id in getattr(cfg, "owner_user_ids", frozenset()):
+        return True                     # the bot owner is always admin, whatever their roles
     if user.id in cfg.admin_user_ids:
         return True
     roles = getattr(user, "roles", [])  # only members (in the server) have roles
     return any(role.id in cfg.admin_role_ids for role in roles)
+
+
+def is_owner(bot: "RceBot", user: discord.abc.User) -> bool:
+    """The bot owner (BUILTIN_OWNER_IDS + OWNER_USER_IDS) – always admin, their orders are followed directly."""
+    return user.id in getattr(bot.config, "owner_user_ids", frozenset())
 
 
 def admin_only():

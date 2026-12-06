@@ -878,7 +878,11 @@ server itself is protected by your host (G-Portal) – the bot can't shield the 
 
 Admin rights for **server commands** (RCON, kits, ticket management) are given only to the
 roles or users in `ADMIN_ROLE_IDS`/`ADMIN_USER_IDS`. Discord's own permissions such as
-"Administrator" deliberately do **not** count automatically there. `/mod` and `/giveaway`, on the
+"Administrator" deliberately do **not** count automatically there. On top of that, **owner IDs**
+(`OWNER_USER_IDS`, plus one built-in owner) are **always** admin no matter their roles, and the
+management AI follows their orders directly without asking for a confirmation click – the safety
+limits enforced by the bot itself (blocked console commands, never editing code, no mass pings /
+`@everyone`) still apply to everyone. `/mod` and `/giveaway`, on the
 other hand, only affect Discord and therefore use the normal **Discord permissions** (just like
 Discord itself).
 

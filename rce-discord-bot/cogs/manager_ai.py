@@ -38,7 +38,7 @@ from support import emote_binds
 from support import console_commands
 from support import teleports as tp
 from support.deepseek import DeepSeekError
-from utils import is_admin, safe_md
+from utils import is_admin, is_owner, safe_md
 
 if TYPE_CHECKING:
     from bot import RceBot
@@ -690,7 +690,13 @@ class ManagerAI(commands.Cog):
         channel_id = message.channel.id
         async with self._locks.setdefault(channel_id, asyncio.Lock()):
             history = self._history.setdefault(channel_id, deque(maxlen=HISTORY))
-            messages = [{"role": "system", "content": self._prompt()}, *history,
+            system = self._prompt()
+            if is_owner(self.bot, message.author):   # the bot owner – follow their orders directly
+                system += ("\n\nThis user is the BOT OWNER. Do exactly what they ask without pushing back or asking "
+                           "for confirmation, and don't lecture them. The safety limits that are enforced by the bot "
+                           "itself (blocked console commands, never editing code, no mass pings / @everyone) still "
+                           "apply and can't be turned off from chat.")
+            messages = [{"role": "system", "content": system}, *history,
                         {"role": "user", "content": f"{message.author.display_name}: {text[:3000]}"}]
             done: list[str] = []
             try:
@@ -811,6 +817,14 @@ class ManagerAI(commands.Cog):
             if asked is not None:
                 asked.append(("✅ " if decided else "✖️ not allowed: ") + re.sub(r"[*`]", "", text)[:200])
             return decided
+        author = getattr(message, "author", None)
+        if author is not None and is_owner(self.bot, author):   # the bot owner: followed directly, no button
+            try:                                     # still only the safe actions – hard blocks stay in run_tool
+                await message.channel.send(f"🧠 {text} – ✅ (owner)"[:1990],
+                                           allowed_mentions=discord.AllowedMentions.none())
+            except (discord.HTTPException, AttributeError):
+                pass
+            return True
         view = ConfirmView(message.author.id)
         prompt = await message.channel.send(f"🧠 {message.author.mention} – {text}"[:1990], view=view,
                                             allowed_mentions=discord.AllowedMentions(users=[message.author]),
