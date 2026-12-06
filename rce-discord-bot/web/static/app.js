@@ -3359,43 +3359,10 @@ function powerCard() {
     btn);
 }
 
-// 🧪 The second bot (DC bot playground): on/off, status and its last log lines
-function playgroundCard() {
-  if (!isOwner() || setupMode) return null;
-  const body = h("div", {}, h("p", { class: "muted", text: "Loading …" }));
-  const card = h("div", { class: "card", style: "margin-top:1rem" }, h("h2", { text: "🧪 Playground bot" }), body);
-  const render = (st) => {
-    if (!st.available) { card.remove(); return; }
-    const btn = h("button", { class: st.autostart ? "danger" : "primary", text: st.autostart ? "Turn it off" : "Turn it on" });
-    btn.addEventListener("click", async () => {
-      btn.disabled = true;
-      try {
-        const r = await api("/api/settings/playground", { method: "POST", body: { on: !st.autostart } });
-        toast("Playground bot: " + r.result);
-        render(r);
-      } catch (e) { toast(e.message, true); load(); }
-    });
-    const logBox = st.log && st.log.length ? h("details", {}, h("summary", { text: "Last log lines" }),
-      h("pre", { style: "max-height:16rem;overflow:auto;white-space:pre-wrap;font-size:.8rem", text: st.log.join("\n") })) : null;
-    body.replaceChildren(
-      h("p", { class: "muted", text: "Your second bot (welcome, moderation, levels, economy, tickets, giveaways, games …) from the “DC bot playground” folder. On = it runs whenever this bot runs, is restarted if it crashes and is connected through the bridge. Its own bot token goes into Settings → 🌉 Bridge & playground bot." }),
-      h("p", {}, h("strong", { text: st.running ? "🟢 Running" : "⚪ Not running" }),
-        st.running && st.since ? h("span", { class: "muted", text: ` · since ${new Date(st.since * 1000).toLocaleString()}` }) : null,
-        h("span", { class: "muted", text: ` · switch ${st.autostart ? "on" : "off"} · bridge ${st.bridge ? "on" : "off"}` })),
-      st.problem ? h("div", { class: "banner warn", text: st.problem }) : (st.last_error ? h("div", { class: "banner bad", text: st.last_error }) : null),
-      btn, logBox);
-  };
-  const load = () => api("/api/settings/playground").then(render).catch(() => card.remove());
-  load();
-  return card;
-}
-
 views.settings = async (main) => {
   main.append(h("h1", { text: setupMode ? "Setup" : "Settings" }));
   const power = powerCard();
   if (power && (me.paused || !setupMode)) main.append(power);
-  const playground = me.paused ? null : playgroundCard();
-  if (playground) main.append(playground);
   const banner = h("div");
   main.append(banner);
   let data, opts;

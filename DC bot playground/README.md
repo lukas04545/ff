@@ -20,10 +20,9 @@ scratch for this project.
 4. Start: `start.bat` (Windows) or `./start.sh` (Linux/macOS) – or `pip install -r requirements.txt` and
    `python bot.py`.
 
-**Or let the RCE bot run it:** in the RCE bot's web panel → Settings → *🧪 Playground bot* → **Turn it on**
-(or `/playground on` in Discord). Paste this bot's token under *🌉 Bridge & playground bot → Playground bot
-token* first (or into this folder's `.env`). The RCE bot then starts it whenever it runs, restarts it if it
-crashes, stops it with `/playground off`, and connects the bridge by itself. Only one copy runs at a time.
+**Hosted servers:** the platform owner can add this bot to any hosted Rust server as a free extra (owner panel →
+🧪 Playground → set the bot's token → *Switch on*). It then runs next to that server, with its own folder and
+data, and is connected to the server's RCE bot over the bridge automatically. Only one copy runs per folder.
 
 On the first start `config.example.json` is copied to `config.json`. Every setting can be changed there or in
 Discord with `/modules`.

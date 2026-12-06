@@ -6,6 +6,7 @@ Start: python bot.py  (from this folder; see README.md)
 from __future__ import annotations
 
 import importlib
+import os
 import logging
 import sys
 from pathlib import Path
@@ -15,6 +16,9 @@ from discord import app_commands
 from discord.ext import commands
 
 HERE = Path(__file__).resolve().parent
+# Where config.json, .env and data/ live. Normally this folder; the hosting control plane gives every server's
+# playground bot its own folder (PLAYGROUND_HOME) while they all run the same code.
+HOME = Path(os.environ.get("PLAYGROUND_HOME") or HERE).resolve()
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
@@ -142,17 +146,17 @@ class PlaygroundBot(commands.Bot):
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    config = Config(HERE / "config.json")
+    config = Config(HOME / "config.json")
     if not config.path.exists():
         example = HERE / "config.example.json"
         if example.exists():
+            HOME.mkdir(parents=True, exist_ok=True)
             config.path.write_text(example.read_text(encoding="utf-8"), encoding="utf-8")
-            config = Config(HERE / "config.json")
+            config = Config(HOME / "config.json")
     if not config.token:
-        sys.exit("DISCORD_TOKEN is missing – copy .env.example to .env and put your bot token in "
-                 "(or set it in the RCE bot's panel: Settings → Bridge & playground bot).")
+        sys.exit("DISCORD_TOKEN is missing – copy .env.example to .env and put your bot token in.")
     from core.instance import ALREADY_RUNNING, claim
-    lock = claim(HERE / "data")
+    lock = claim(HOME / "data")
     if lock is None:
         log.error("The playground bot is already running (only one copy at a time).")
         sys.exit(ALREADY_RUNNING)

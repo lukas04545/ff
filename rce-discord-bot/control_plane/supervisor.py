@@ -80,6 +80,8 @@ class Supervisor:
         self.procs: dict[int, Proc] = {}
         self._loop_task: asyncio.Task | None = None
         self._last_shared_start = 0.0
+        from control_plane.playground import Playgrounds
+        self.playgrounds = Playgrounds(db, box, settings)   # each server's free playground bot (owner panel → 🧪)
 
     # ------------------------------------------------------------ Reconcile
 
@@ -112,6 +114,10 @@ class Supervisor:
                     self._last_shared_start = time.time()
                 started.append(sid)
         self._write_health()
+        try:
+            await self.playgrounds.reconcile(want)       # a playground runs only while its server should run
+        except Exception:
+            log.exception("playground reconcile failed")
         return {"started": started, "stopped": stopped}
 
     async def run_forever(self, every: float = 5.0) -> None:
@@ -222,9 +228,14 @@ class Supervisor:
                 await self.start(sid)
                 done.append(sid)
                 await asyncio.sleep(gap)
+        for sid, p in list(self.playgrounds.procs.items()):      # new code for the playground bots too
+            if p.state == "running":
+                await self.playgrounds.restart(sid)
+                await self.playgrounds.start(sid)
         return done
 
     async def stop_all(self) -> None:
+        await self.playgrounds.stop_all()
         await asyncio.gather(*(self.stop(sid) for sid in list(self.procs)))
 
     # ------------------------------------------------------------ Health rows (the owner panel reads these)

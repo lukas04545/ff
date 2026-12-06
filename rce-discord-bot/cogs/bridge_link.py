@@ -15,6 +15,7 @@ sends can run console commands, change data or ping anyone.
 from __future__ import annotations
 
 import importlib
+import os
 import logging
 import sys
 from pathlib import Path
@@ -49,15 +50,14 @@ class BridgeLink(commands.Cog):
         await self.enable()
 
     async def enable(self) -> bool:
-        """Start the bridge with the current config (also later, e.g. when the playground bot is switched on and
-        a secret was just created). True if it runs."""
+        """Start the bridge with the current config. True if it runs."""
         cfg = self.bot.config
         import saas_mode
         if self.bridge is not None:
             self.bridge.peer_url = (cfg.bridge_peer_url or "").rstrip("/")
             return True
-        if not cfg.bridge_secret or saas_mode.enabled():      # hosted servers never open their own ports
-            return False
+        if not cfg.bridge_secret or (saas_mode.enabled() and os.environ.get("SAAS_BRIDGE") != "1"):
+            return False             # hosted: only when the control plane runs this server's playground bot
         mod = import_bridge()
         if mod is None:
             log.warning("BRIDGE_SECRET is set but the bridge/ folder is missing – bridge off.")

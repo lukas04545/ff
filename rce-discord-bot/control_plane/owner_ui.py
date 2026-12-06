@@ -77,12 +77,14 @@ NAV = (
     ("Customers", "violet", (("customers", "👤", "Customers", "/customers"), ("servers", "🛰️", "Servers", "/servers"),
                              ("domains", "🌐", "Domains", "/domains"),
                              ("suggestions", "💡", "Suggestions", "/suggestions"))),
-    ("Shop", "teal", (("plans", "🛒", "Packages", "/plans"),)),
+    ("Shop", "teal", (("plans", "🛒", "Packages", "/plans"),
+                    ("playground", "🧪", "Playground", "/playground"))),
     ("Admin", "amber", (("settings", "⚙️", "Settings", "/settings"), ("owners", "🛡️", "Owners", "/owners"))),
 )
 BARE = {"Owner login", "One-time login", "Link used", "Signed in", "Restarting", "Owner invite", "Welcome"}
 ACTIVE = {"Owner": "overview", "System": "system", "Audit": "audit", "Customers": "customers", "Servers": "servers",
-          "Domains": "domains", "Suggestions": "suggestions", "Packages": "plans", "Settings": "settings", "Owners": "owners"}
+          "Domains": "domains", "Suggestions": "suggestions", "Packages": "plans", "Settings": "settings", "Owners": "owners",
+          "Playground": "playground"}
 
 
 def esc(value) -> str:

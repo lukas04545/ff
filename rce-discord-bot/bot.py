@@ -48,7 +48,7 @@ COGS = ("cogs.status", "cogs.feeds", "cogs.admin", "cogs.stats", "cogs.kits", "c
         "cogs.community", "cogs.moderation", "cogs.giveaways", "cogs.updates", "cogs.timed_roles", "cogs.monitor",
         "cogs.economy", "cogs.wipe", "cogs.schedule", "cogs.reports", "cogs.abuse", "cogs.kit_requests", "cogs.store", "cogs.automod", "cogs.abusewatch",
         "cogs.webshop", "cogs.aichat", "cogs.manager_ai", "cogs.ticket_orders", "cogs.staff_announcements", "cogs.teleports", "cogs.binds_panel", "cogs.full_backups", "cogs.countdown", "cogs.prison", "cogs.player_accounts",
-        "cogs.multiserver", "cogs.auto_setup", "cogs.bridge_link", "cogs.playground")
+        "cogs.multiserver", "cogs.auto_setup", "cogs.bridge_link")
 
 # Event class -> Discord event name (listeners are then called on_<name>)
 EVENT_NAMES: dict[type, str] = {
@@ -104,7 +104,6 @@ class RceBot(commands.Bot):
         self._console_ids = itertools.count(1)
         self.web = None  # web.server.WebInterface, if enabled
         self.bridge = None  # bridge.Bridge to another bot (cogs/bridge_link.py), if BRIDGE_SECRET is set
-        self.playground = None  # playground_runner.PlaygroundRunner (cogs/playground.py)
         self.plugins = None  # plugin_manager.PluginManager (set in setup_hook)
         self._global_commands_cleared = False
         self.restart_requested = False

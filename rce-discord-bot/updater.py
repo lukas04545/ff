@@ -42,7 +42,7 @@ log = logging.getLogger("rce.updater")
 
 BASE_DIR = Path(__file__).resolve().parent
 SUBDIR = "rce-discord-bot"                   # the bot's folder inside the repository
-SHARED = ("bridge",)                         # shared folders from the repository root, installed next to the bot
+SHARED = ("bridge", "DC bot playground")     # shared folders from the repository root, installed next to the bot
 STATE_FILE = Path("data") / "update_state.json"
 # Never written or deleted by the updater (relative to the bot folder; folders end with "/")
 PROTECTED = (".env", "PUBLIC_LINK.txt", "data/", "servers/", "logs/", "bin/", ".venv/", "venv/", ".git/",

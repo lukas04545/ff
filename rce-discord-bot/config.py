@@ -305,15 +305,12 @@ class Config:
     web_tunnel_token: str     # optional: named tunnel (fixed address)
     web_public_url: str       # optional: fixed address of the named tunnel
     item_image_url: str       # item pictures for the kit builder/website ({shortname}); "off" = none
-    # Bridge to another bot (../bridge, e.g. the "DC bot playground" bot): empty secret = off
+    # Bridge to another bot (../bridge, e.g. the "DC bot playground" bot): empty secret = off. Not on the settings
+    # page – set in .env when self-hosting; on hosted servers the control plane sets it (control_plane/playground.py)
     bridge_secret: str
     bridge_peer_url: str      # the other bot's bridge address, e.g. http://127.0.0.1:8791
     bridge_port: int          # this bot's bridge port
     bridge_host: str
-    # The second bot ("DC bot playground"), started and stopped by this bot (playground_runner.py)
-    playground_autostart: bool  # the on/off switch: runs whenever this bot runs
-    playground_dir: str         # its folder (empty = ../DC bot playground)
-    playground_token: str       # its own Discord bot token (empty = from its .env)
 
     # Automatic updates from GitHub (updater.py)
     auto_update: bool
@@ -372,7 +369,9 @@ def required_intents(cfg: Config) -> dict[str, list[str]]:
 
 # Hosted (SaaS) tenants: these come from the control plane's environment and always win over the tenant's .env
 SAAS_ENV_KEYS = ("DISCORD_TOKEN", "DB_KEY", "DB_ENCRYPTION", "WEB_PORT", "WEB_HOST", "SAAS_SHARED_BOT",
-                 "SAAS_GUILD_ID", "SAAS_AI", "DEEPSEEK_API_KEY", "SAAS_HEALTH_TOKEN")
+                 "SAAS_GUILD_ID", "SAAS_AI", "DEEPSEEK_API_KEY", "SAAS_HEALTH_TOKEN",
+                 # the bridge to this server's playground bot (control_plane/playground.py; always set, maybe empty)
+                 "SAAS_BRIDGE", "BRIDGE_SECRET", "BRIDGE_PEER_URL", "BRIDGE_PORT", "BRIDGE_HOST")
 
 
 def load_config(env_file: str | os.PathLike = ".env") -> Config:
@@ -583,9 +582,6 @@ def load_config(env_file: str | os.PathLike = ".env") -> Config:
         bridge_peer_url=_get("BRIDGE_PEER_URL").strip(),
         bridge_port=max(1, min(_int("BRIDGE_PORT", 8790), 65535)),
         bridge_host=_get("BRIDGE_HOST", "127.0.0.1").strip() or "127.0.0.1",
-        playground_autostart=_bool("PLAYGROUND_AUTOSTART", False),
-        playground_dir=_get("PLAYGROUND_DIR").strip().strip('"'),
-        playground_token=_get("PLAYGROUND_TOKEN"),
         web_password=_get("WEB_PASSWORD"),
         web_open_browser=_bool("WEB_OPEN_BROWSER", True),
         web_tunnel=_bool("WEB_TUNNEL", True),

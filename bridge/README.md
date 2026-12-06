@@ -5,8 +5,11 @@ exchange data. Each bot runs a small HTTP endpoint (`POST /bridge`) on its own p
 
 ## Setup
 
+Self-hosted bots only. On hosted servers the control plane sets all of this for the owner's free
+playground bot (owner panel → 🧪 Playground).
+
 1. Pick a long random secret (16+ characters) – the same in both bots.
-2. RCE bot – in its `.env` (or the web panel → Settings → 🌉 Bridge):
+2. RCE bot – in its `.env`:
    ```
    BRIDGE_SECRET=your-long-secret
    BRIDGE_PEER_URL=http://127.0.0.1:8791

@@ -275,6 +275,22 @@ The bot builds everything by itself and repairs it at every start: roles, catego
 * **Risky AI actions:** they first come back as "not done" with an *Allow risky actions and run again* button
   (HQ Admin only).
 
+## Playground bot (free extra, owner panel only)
+
+Any server can get the repository's second bot (`DC bot playground`) as a free extra. Only owners switch it
+(owner panel → 🧪 Playground, `control_plane/playground.py`); customers' settings have no switch and the bridge
+keys are pinned (`SAAS_ENV_KEYS`) so a tenant `.env` can't change them.
+
+* Each server's playground needs its own bot token – stored encrypted in `playgrounds`, unique, and never an RCE
+  bot's token or the shared bot's.
+* The supervisor runs it as a separate process (`<server home>/playground`, own database, own log
+  `logs/playground.log`, memory limit, own process group) only while it's switched on and the server itself runs;
+  crashes back off like a server's, 5 within 10 minutes leave it stopped.
+* The two bots talk over the bridge on 127.0.0.1, ports `CP_BRIDGE_PORT_BASE + 2·id` (RCE) and `+1` (playground),
+  with a secret derived from the server's health token. The RCE bot opens its bridge only with `SAAS_BRIDGE=1`.
+* It gets none of the RCE bot's secrets (no DB key, health or manage token). Switching it on or off changes the
+  RCE bot's environment, so that server restarts once.
+
 ## Isolation, layer by layer
 
 1. **Process:** one OS process per server. Only the environment that `provisioning.environment()` builds is passed
