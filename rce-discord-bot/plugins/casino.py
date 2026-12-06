@@ -1,9 +1,10 @@
-"""Casino: players gamble their points on the player website (/casino) – slots, coin flip, dice, roulette,
+"""Casino: players gamble their points on the player website (/casino) – slots, premium slots (5 × 4 reels of Rust
+items, 20 lines), coin flip, dice, roulette,
 blackjack, Plinko, horse racing, and Texas Hold'em poker tables where players play against each other. Play money only: points are
 earned in-game and can't be bought or cashed out.
 
 Every game but poker can also be played on Discord, in an embed with an animated picture (support/casino_images.py,
-support/plinko_image.py): /slots, /coinflip, /dice, /roulette, /race, /plinko – the result shows once the animation
+support/plinko_image.py, support/premium_slots_image.py): /slots, /premiumslots, /coinflip, /dice, /roulette, /race, /plinko – the result shows once the animation
 has ended – and /blackjack with Hit/Stand/Double/Split buttons. Same games, odds and points as the website.
 
 Slots, coin flip, dice and horse racing return 95 % of the bets on average, roulette is a real European wheel (97.3 %) and
@@ -29,6 +30,7 @@ from support.poker import PokerError
 
 GAMES = {           # id -> (name, icon, line shown under it)
     "slots": ("Slots", "🎰", "Return to player 95 %"),
+    "premium_slots": ("Premium slots", "💎", "5 reels × 4 rows, 20 lines · Return to player 95 %"),
     "coinflip": ("Coin flip", "🪙", "Return to player 95 %"),
     "dice": ("Dice", "🎲", "Return to player 95 %"),
     "roulette": ("Roulette", "🎡", "Return to player 97.3 %"),
@@ -50,7 +52,7 @@ HORSE_CHOICES = [app_commands.Choice(name=f"{i + 1}. {name} – {chance} % chanc
                                           f"{games.fmt_multiplier(round(float(games.horse_pays(i)) * 100))}×",
                                      value=i)
                  for i, (name, _, chance) in enumerate(games.HORSES)]
-AGAIN = {"plinko": ("Drop again", "🔻"), "slots": ("Spin again", "🎰"), "coinflip": ("Flip again", "🪙"),
+AGAIN = {"plinko": ("Drop again", "🔻"), "slots": ("Spin again", "🎰"), "premium_slots": ("Spin again", "💎"), "coinflip": ("Flip again", "🪙"),
          "dice": ("Roll again", "🎲"), "roulette": ("Spin again", "🎡"), "race": ("Race again", "🏇")}
 
 
@@ -113,7 +115,8 @@ class BlackjackView(discord.ui.View):
 class Casino(Plugin):
     NAME = "Casino"
     ICON = "🎰"
-    DESCRIPTION = ("Players gamble their points on the player website: slots, coin flip, dice and horse racing (95 % RTP), "
+    DESCRIPTION = ("Players gamble their points on the player website: slots, premium slots (5 × 4, Rust items), coin flip, "
+                   "dice and horse racing (95 % RTP), "
                    "European roulette (97.3 %), blackjack with real rules (≈ 99.5 %), Plinko (97.5 %) and poker tables. Play money only – points "
                    "can't be bought or cashed out. Needs the Player website and player login.")
     SETTINGS = (
@@ -124,7 +127,7 @@ class Casino(Plugin):
                 help="Points a player may lose in total per day (UTC). 0 = no limit. (Poker buy-ins don't count.)"),
         *(Setting(gid, f"{icon} {name}", "bool", True) for gid, (name, icon, _) in GAMES.items()),
         Setting("discord_games", "Casino games on Discord", "bool", True,
-                help="/slots, /coinflip, /dice, /roulette, /race and /blackjack on Discord – embeds with an animated picture "
+                help="/slots, /premiumslots, /coinflip, /dice, /roulette, /race and /blackjack on Discord – embeds with an animated picture "
                      "(blackjack with buttons). Same games, odds, bets and limits as the website."),
         Setting("plinko_discord", "🔻 Plinko on Discord (/plinko)", "bool", True,
                 help="Players can also drop Plinko balls on Discord with /plinko – an animated board in an embed."),
@@ -398,6 +401,25 @@ class Casino(Plugin):
         self._pay("slots", user_id, spin.payout)
         return spin
 
+    def play_premium(self, user_id: int, bet: int) -> games.PremiumSpin:
+        self._take("premium_slots", user_id, bet)
+        spin = games.spin_premium(bet)
+        self._pay("premium_slots", user_id, spin.payout)
+        return spin
+
+    @staticmethod
+    def premium_summary(spin: games.PremiumSpin, limit: int = 6) -> str:
+        """The wins of a premium spin as text lines (biggest first)."""
+        rows = []
+        for win in sorted(spin.lines, key=lambda w: -w["pays"])[:limit]:
+            rows.append(f"Line {win['line'] + 1}: {win['count']}× **{games.PREMIUM_NAMES[win['symbol']]}** – "
+                        f"{games.fmt_multiplier(win['pays'] * 100 // len(games.PREMIUM_LINES))}× bet")
+        if len(spin.lines) > limit:
+            rows.append(f"… and {len(spin.lines) - limit} more lines")
+        if spin.scatter_pays:
+            rows.append(f"{spin.scatters}× **{games.PREMIUM_SCATTER[1]}** anywhere – {spin.scatter_pays}× bet")
+        return "\n".join(rows) or "No winning line this time."
+
     def play_coinflip(self, user_id: int, bet: int, pick: str) -> tuple[str, int]:
         if pick not in ("heads", "tails"):
             raise GameError("Pick heads or tails.")
@@ -528,7 +550,7 @@ class Casino(Plugin):
         who = f"**{discord.utils.escape_markdown(user.display_name)}** · {head}"
         embed = discord.Embed(title=f"{icon} {name}", colour=discord.Colour(0x2F4553), description=who)
         if body is None:
-            embed.description += "\n\n" + {"slots": "Spinning …", "coinflip": "Flipping …", "dice": "Rolling …",
+            embed.description += "\n\n" + {"slots": "Spinning …", "premium_slots": "Spinning 5 reels …", "coinflip": "Flipping …", "dice": "Rolling …",
                                             "roulette": "No more bets – the wheel is spinning …",
                                             "race": "And they're off! …"}.get(game, "…")
         else:
@@ -545,6 +567,13 @@ class Casino(Plugin):
     @app_commands.describe(bet="Points to bet")
     async def slots_command(self, interaction: discord.Interaction, bet: app_commands.Range[int, 1, 100_000_000]):
         await self.discord_quick(interaction, "slots", bet)
+
+    @app_commands.command(name="premiumslots",
+                          description="Premium slots: 5 reels × 4 rows of Rust items, 20 lines (95 % return to player).")
+    @app_commands.guild_only()
+    @app_commands.describe(bet="Points to bet (shared over the 20 lines)")
+    async def premium_command(self, interaction: discord.Interaction, bet: app_commands.Range[int, 1, 100_000_000]):
+        await self.discord_quick(interaction, "premium_slots", bet)
 
     @app_commands.command(name="coinflip", description="Flip a coin – the right side pays 1.9× (95 % RTP).")
     @app_commands.guild_only()
@@ -592,6 +621,13 @@ class Casino(Plugin):
                 render = (pics.slots_gif, spin.reels, payout > 0)
                 head = f"bet {self.fmt_points(bet)}"
                 body = f"# {' '.join(spin.reels)}"
+            elif game == "premium_slots":
+                from support.premium_slots_image import premium_gif
+                spin = self.play_premium(uid, bet)
+                payout = spin.payout
+                render = (premium_gif, spin.grid, spin.lines, spin.scatter_pays > 0)
+                head = f"bet {self.fmt_points(bet)} · 20 lines"
+                body = self.premium_summary(spin)
             elif game == "coinflip":
                 pick = choice[0]
                 side, payout = self.play_coinflip(uid, bet, pick)

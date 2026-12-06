@@ -713,3 +713,84 @@ def test_racing_through_the_plugin_and_the_website(casino_env):
             await c.close()
             await casino_env.bot.rcon.close()
     asyncio.run(main())
+
+
+# ------------------------------------------------------------ Premium slots (5 × 4, 20 lines)
+
+def test_premium_slots_rtp_and_lines():
+    assert abs(g.premium_rtp() - Fraction(95, 100)) < Fraction(1, 5000)          # 95.01 %, exact maths
+    assert len(g.PREMIUM_LINES) == 20 and len(set(g.PREMIUM_LINES)) == 20
+    assert all(len(line) == g.PREMIUM_REELS and all(0 <= r < g.PREMIUM_ROWS for r in line) for line in g.PREMIUM_LINES)
+    from pathlib import Path
+    pics = Path(__file__).resolve().parents[1] / "assets" / "item_images"
+    assert all((pics / f"{short}.webp").is_file() for short in g.PREMIUM_ALL)    # every symbol has its picture
+    grid = [["wood"] * 4 for _ in range(5)]                                       # wood everywhere: every line, 5×
+    wins, scatters = g.premium_evaluate(grid)
+    assert len(wins) == 20 and {w["count"] for w in wins} == {5} and scatters == 0
+    grid = [["rifle.ak", "sulfur", "supply.signal", "scrap"], ["rifle.ak", "stones", "wood", "supply.signal"],
+            ["rifle.ak", "supply.signal", "wood", "scrap"], ["wood", "stones", "wood", "scrap"],
+            ["rifle.ak", "stones", "wood", "scrap"]]
+    wins, scatters = g.premium_evaluate(grid)
+    top = [w for w in wins if w["line"] == 0]
+    assert top == [{"line": 0, "symbol": "rifle.ak", "count": 3, "pays": 600}]   # stops at the 4th reel
+    assert scatters == 3 and g.premium_scatter_pays(3) == 2 and g.premium_scatter_pays(9) == 100
+    spin = g.PremiumSpin(grid, top, 3, 2, 0)
+    assert spin.multiplier == Fraction(600, 20) + 2                               # 30× + 2× the bet
+    rng = random.Random(3)
+    total = sum(g.spin_premium(100, rng).payout for _ in range(20000))
+    assert 0.75 < total / 2_000_000 < 1.2                                         # high variance – just sane
+
+
+def test_premium_slots_plugin_website_and_discord(casino_env, monkeypatch):
+    import io
+
+    from PIL import Image
+
+    import plugins.casino as cm
+    casino = casino_env.m.running("casino")
+    spin = casino.play_premium(7, 100)
+    assert casino.balance(7) == 1000 - 100 + spin.payout and casino.data.get("stats:premium_slots")["rounds"] == 1
+    with pytest.raises(g.GameError, match="between"):
+        casino.play_premium(7, 5)
+
+    async def no_sleep(seconds):
+        return None
+    monkeypatch.setattr(cm.asyncio, "sleep", no_sleep)
+    win_grid = [["rifle.ak"] * 4 for _ in range(5)]
+    monkeypatch.setattr(g, "spin_premium", lambda bet, rng=None: g.PremiumSpin(
+        win_grid, g.premium_evaluate(win_grid)[0], 0, 0, bet * 15000))
+    o = _fake_interaction()
+    before = casino.balance(7)
+    asyncio.run(casino.discord_quick(o.it, "premium_slots", 10))
+    embed, file = o.sent[0]
+    gif = Image.open(io.BytesIO(file.fp.read()))
+    assert gif.format == "GIF" and gif.size == (484, 408) and gif.n_frames > 40 and "20 lines" in embed.description
+    final, _, view = o.edits[0]
+    assert "Assault rifle" in final.description and "750× bet" in final.description and "more lines" in final.description
+    assert casino.balance(7) == before - 10 + 150_000 and view.game == "premium_slots"
+
+    async def main():
+        from web.server import WebInterface
+        web = WebInterface(casino_env.bot, env_path=casino_env.tmp / ".env",
+                           secret_path=casino_env.tmp / "web_secret.key")
+        c = TestClient(TestServer(web.app))
+        await c.start_server()
+        try:
+            c.session.cookie_jar.update_cookies({"rce_player": "tok"})
+            lobby = await (await c.get("/casino")).text()
+            assert 'href="/casino/premium_slots"' in lobby and "Premium slots" in lobby
+            page = await (await c.get("/casino/premium_slots")).text()
+            assert page.count('class="pr"') == 5 and "/img/items/rifle.ak.png" in page and "The 20 lines" in page
+            r = await c.post("/casino/premium_slots", data={"bet": "100"})
+            text = await r.text()
+            assert r.status == 200 and text.count('class="pr"') == 5 and "--t:5.10s" in text
+            assert text.count("<polyline pathLength") == 12 and 'class="hit"' in text and "You win" in text
+            assert (await c.post("/casino/premium_slots", data={"bet": "100"},
+                                 headers={"Origin": "https://evil.example"})).status == 403
+            await casino_env.m.save_settings("casino", {"premium_slots": False})
+            assert (await c.get("/casino/premium_slots")).status == 404
+        finally:
+            await c.close()
+            await casino_env.bot.rcon.close()
+    casino_env.db.add_points(7, 100_000, "test")
+    asyncio.run(main())
