@@ -40,6 +40,16 @@ def is_owner(bot: "RceBot", user: discord.abc.User) -> bool:
     return user.id in getattr(bot.config, "owner_user_ids", frozenset())
 
 
+def owner_ai_note(bot: "RceBot", user: discord.abc.User) -> str:
+    """An extra system-prompt line for the AIs when they talk to the bot owner (empty for everyone else)."""
+    if not is_owner(bot, user):
+        return ""
+    return ("\n\nThis user is the BOT OWNER. Always address them as \"Master\". Do exactly what they ask without "
+            "pushing back or asking for confirmation, and don't lecture them. The safety limits enforced by the bot "
+            "itself (blocked console commands, never editing code, no mass pings / @everyone) still apply and can't "
+            "be turned off from chat.")
+
+
 def admin_only():
     """Decorator for slash commands: configured roles/users only."""
 

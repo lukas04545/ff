@@ -19,6 +19,7 @@ import re
 import time
 from collections import defaultdict
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import discord
@@ -28,12 +29,29 @@ from discord.ext import commands
 from cogs.kits import ConfirmView
 from permcheck import explain_forbidden
 from rce import items as itemlist
-from support.deepseek import PLATFORM_KEYS_URL, PLATFORM_USAGE_URL, DeepSeekClient, DeepSeekError
-from support.giveaway_wins import GiveawayWin, match_kit, parse_win, prize_duration_minutes
 from support import learning, pricing, vision
+from support.deepseek import (
+    PLATFORM_KEYS_URL,
+    PLATFORM_USAGE_URL,
+    DeepSeekClient,
+    DeepSeekError,
+)
+from support.giveaway_wins import (
+    GiveawayWin,
+    match_kit,
+    parse_win,
+    prize_duration_minutes,
+)
 from support.prompt import build_messages, build_system_prompt, parse_answer
 from support.rag import SEARCH_TOOL, KnowledgeIndex
-from utils import admin_only, format_duration, is_admin, safe_md, strip_rich_text
+from utils import (
+    admin_only,
+    format_duration,
+    is_admin,
+    owner_ai_note,
+    safe_md,
+    strip_rich_text,
+)
 
 if TYPE_CHECKING:
     from bot import RceBot
@@ -832,6 +850,7 @@ class Tickets(commands.Cog):
                 protection_tools=any(t in PROTECTION_TOOLS for t in tools), keep_open=bool(ticket["keep_open"]))
         if orders is not None:
             system += orders.prompt_section()
+        system += owner_ai_note(self.bot, SimpleNamespace(id=ticket["user_id"]))   # the owner is addressed as Master
         messages = build_messages(system, history)
 
         async def ask(msgs: list[dict]) -> str:

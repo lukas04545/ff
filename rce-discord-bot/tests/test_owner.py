@@ -29,6 +29,13 @@ def test_builtin_owner_is_always_admin(env):  # noqa: F811
     assert is_admin(bot, NS(id=222, roles=[])) and is_admin(bot, owner)
 
 
+def test_owner_ai_note_addresses_as_master(env):  # noqa: F811
+    from utils import owner_ai_note
+    note = owner_ai_note(env.bot, NS(id=OWNER, roles=[]))
+    assert 'address them as "Master"' in note and "BOT OWNER" in note and "@everyone" in note
+    assert owner_ai_note(env.bot, NS(id=1, roles=[])) == ""
+
+
 def test_owner_messages_are_followed_without_a_click(mgr, monkeypatch):  # noqa: F811
     monkeypatch.setattr(type(mgr.bot), "user", property(lambda self: NS(id=999, display_name="RCE Bot")))
     mgr.script += [
@@ -42,7 +49,7 @@ def test_owner_messages_are_followed_without_a_click(mgr, monkeypatch):  # noqa:
     assert mgr.sent == ["env.time 12"]                      # ran with no confirm button
     assert any("✅ (owner)" in m for m in mgr.channel_msgs)
     system = mgr.seen[0][0]["content"]
-    assert "BOT OWNER" in system and "safety limits" in system
+    assert "BOT OWNER" in system and 'address them as "Master"' in system
 
 
 def test_owner_still_cannot_bypass_hard_blocks(mgr):  # noqa: F811

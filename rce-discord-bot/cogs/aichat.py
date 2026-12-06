@@ -22,7 +22,7 @@ import discord
 from discord.ext import commands
 
 from support.deepseek import DeepSeekError
-from utils import is_admin
+from utils import is_admin, owner_ai_note
 
 if TYPE_CHECKING:
     from bot import RceBot
@@ -264,7 +264,7 @@ class AIChat(commands.Cog):
             else:
                 knowledge, status = self._context(" ".join(history[-3:] + [text]))
                 prompt = system_prompt(name, server, cfg.ai_chat_instructions, knowledge, status)
-            messages = [{"role": "system", "content": prompt}]
+            messages = [{"role": "system", "content": prompt + owner_ai_note(self.bot, message.author)}]
             if history:
                 messages.append({"role": "user", "content": "CHAT HISTORY (for context):\n" + "\n".join(history)})
             messages.append({"role": "user", "content": f"{author} wrote to you: {text[:1500]}"})
