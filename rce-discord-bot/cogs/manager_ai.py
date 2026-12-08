@@ -1487,6 +1487,8 @@ class ManagerAI(commands.Cog):
             body = args.get("body") if isinstance(args.get("body"), (dict, list)) else None
             if (why_not := web_ui.ai_blocked(method, path.split("?")[0])) is not None:
                 return {"ok": False, "error": why_not}
+            if method not in ("GET", "HEAD") and "ping_everyone" in json.dumps(body or {}):
+                return {"ok": False, "error": "Only an admin can switch @everyone pings on or off (plugin settings)."}
             if method not in ("GET", "HEAD"):
                 shown = json.dumps(body, ensure_ascii=False)[:700] if body is not None else ""
                 why = str(args.get("why") or "")[:200]
