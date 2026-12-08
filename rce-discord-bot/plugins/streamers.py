@@ -6,13 +6,15 @@ The owner lists the streamers (platform | channel | in-game name). Every few min
   * YouTube – the channel's /live page (no API key – YouTube's API quota is far too small for this)
   * TikTok  – the account's public /live page (best effort: TikTok has no free API; the website links to the stream
               instead of embedding it)
-When someone goes live, an embed is posted in the chosen Discord channel (optionally pinging a role once per stream);
-when the stream ends the message says so. The website shows the live streams embedded (watch right there) and the
+When someone goes live, an alert is posted in the chosen Discord channel (optionally pinging a role once per stream):
+your own text, an embed with the streamer's picture, platform, "live since", title and viewers, and a "Watch on …"
+button. The alert keeps itself up to date and says so when the stream ends. The website shows the live streams embedded (watch right there) and the
 other streamers. With "Only while on our server" a stream only counts while the streamer's in-game player is online.
 """
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import time
 from dataclasses import dataclass, field
@@ -26,12 +28,16 @@ from plugin_api import Plugin, Setting
 
 PLATFORMS = ("twitch", "kick", "youtube", "tiktok")
 ICONS = {"twitch": "🟣", "kick": "🟢", "youtube": "🔴", "tiktok": "⚫"}
-COLOURS = {"twitch": 0x9146FF, "kick": 0x53FC18, "youtube": 0xFF0000, "tiktok": 0x010101}
+COLOURS = {"twitch": 0x9146FF, "kick": 0x53FC18, "youtube": 0xFF0000, "tiktok": 0xFE2C55}
+NAMES = {"twitch": "Twitch", "kick": "Kick", "youtube": "YouTube", "tiktok": "TikTok"}
+DEFAULT_MESSAGE = "{streamer} is live!"
 LINE = re.compile(r"^\s*(twitch|kick|youtube|tiktok)\s*\|\s*([^|]{1,80}?)\s*(?:\|\s*([^|]{0,64}?)\s*)?$", re.I)
 CHANNEL_NAME = re.compile(r"^[@\w.\-]{2,80}$")
 UA = "Mozilla/5.0 (compatible; RCE-Bot streamers; +https://discord.com)"
+JUNK_TITLE = re.compile(r"download tiktok|make your day|^tiktok\b", re.I)    # app banners, not a stream title
 OFFLINE_CHECKS = 2              # checks in a row without the stream before it counts as ended (no flapping)
 REANNOUNCE_AFTER = 30 * 60      # a stream back within this time continues the old message instead of a new ping
+EVERYONE_GAP = 60 * 60          # at most one @everyone alert per hour (several streamers at once don't spam it)
 
 
 @dataclass
@@ -55,6 +61,11 @@ class Streamer:
         return (f"https://www.youtube.com/{self.channel}" if self.channel.startswith("@")
                 else f"https://www.youtube.com/channel/{self.channel}")
 
+    @property
+    def channel_url(self) -> str:
+        """The channel itself (for an alert after the stream ended)."""
+        return f"https://www.tiktok.com/@{self.channel}" if self.platform == "tiktok" else self.url
+
 
 @dataclass
 class Live:
@@ -63,7 +74,10 @@ class Live:
     viewers: int | None = None
     thumbnail: str = ""
     video_id: str = ""              # YouTube
+    avatar: str = ""                # the streamer's profile picture
+    name: str = ""                  # display name on the platform
     started: float = field(default_factory=time.time)
+    since: float | None = None      # when the platform says the stream started
 
 
 def parse_streamers(text: str) -> tuple[list[Streamer], list[str]]:
@@ -98,18 +112,88 @@ def parse_youtube_live(html: str) -> Live | None:
         return None
     title = re.search(r'<meta (?:property|name)="og:title" content="([^"]{0,300})"', html)
     viewers = re.search(r'"concurrentViewers":"(\d+)"', html)
+    avatar = re.search(r'"(?:channelThumbnail|avatar)":\{"thumbnails":\[\{"url":"(https://yt3\.[^"]{1,400})"', html)
+    name = re.search(r'"ownerChannelName":"([^"]{1,100})"', html)
     return Live(title=_unescape(title.group(1)) if title else "", video_id=vid.group(1),
                 thumbnail=f"https://i.ytimg.com/vi/{vid.group(1)}/hqdefault_live.jpg",
-                viewers=int(viewers.group(1)) if viewers else None)
+                viewers=int(viewers.group(1)) if viewers else None,
+                avatar=_json_str(avatar.group(1)) if avatar else "", name=_json_str(name.group(1)) if name else "")
+
+
+def _find_key(obj, key: str, depth: int = 0):
+    """The first dict stored under `key` anywhere in parsed JSON."""
+    if depth > 14:
+        return None
+    if isinstance(obj, dict):
+        if isinstance(obj.get(key), dict):
+            return obj[key]
+        children = obj.values()
+    elif isinstance(obj, list):
+        children = obj
+    else:
+        return None
+    for child in children:
+        found = _find_key(child, key, depth + 1)
+        if found is not None:
+            return found
+    return None
+
+
+def _json_str(raw: str) -> str:
+    try:
+        return json.loads(f'"{raw}"')
+    except ValueError:
+        return raw
+
+
+def _clean_title(title) -> str:
+    title = _unescape(str(title or "")).strip()
+    return "" if JUNK_TITLE.search(title) else title[:200]
+
+
+def _num(value) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def parse_tiktok_live(html: str) -> Live | None:
-    """From an account's public /live page: live right now? TikTok's page data marks a running room with status 2."""
-    if not re.search(r'"liveRoom(?:UserInfo)?"', html) or not re.search(r'"status"\s*:\s*2\b', html):
+    """From an account's public /live page: live right now? TikTok's page data marks a running room with status 2.
+    Reads the page's JSON (SIGI_STATE / rehydration data); only text inside the live room counts, so app banners
+    like "Download TikTok Lite" never become the title."""
+    for m in re.finditer(r'<script[^>]*id="(?:SIGI_STATE|__UNIVERSAL_DATA_FOR_REHYDRATION__)"[^>]*>(.*?)</script>',
+                         html, re.S):
+        try:
+            info = _find_key(json.loads(m.group(1)), "liveRoomUserInfo")
+        except ValueError:
+            continue
+        if info is None:
+            continue
+        user = info.get("user") if isinstance(info.get("user"), dict) else {}
+        room = info.get("liveRoom") if isinstance(info.get("liveRoom"), dict) else {}
+        if 2 not in (_num(room.get("status")), _num(user.get("status"))):
+            return None
+        stats = room.get("liveRoomStats") if isinstance(room.get("liveRoomStats"), dict) else {}
+        start = _num(room.get("startTime"))
+        return Live(title=_clean_title(room.get("title")), viewers=_num(stats.get("userCount")),
+                    avatar=str(user.get("avatarLarger") or user.get("avatarMedium") or user.get("avatarThumb") or ""),
+                    name=str(user.get("nickname") or ""), thumbnail=str(room.get("coverUrl") or ""),
+                    since=float(start) if start and start > 1_000_000_000 else None)
+    # no page JSON found: look only inside the live room part of the page
+    at = re.search(r'"liveRoom(?:UserInfo)?"', html)
+    if at is None or not re.search(r'"status"\s*:\s*2\b', html[at.start():]):
         return None
-    title = re.search(r'"title"\s*:\s*"([^"]{0,200})"', html)
-    viewers = re.search(r'"userCount"\s*:\s*(\d+)', html)
-    return Live(title=_unescape(title.group(1)) if title else "", viewers=int(viewers.group(1)) if viewers else None)
+    room = html[at.start():]
+    title = re.search(r'"title"\s*:\s*"([^"]{0,200})"', room)
+    viewers = re.search(r'"userCount"\s*:\s*(\d+)', room)
+    avatar = re.search(r'"avatar(?:Larger|Medium|Thumb)"\s*:\s*"([^"]{1,600})"', html)
+    name = re.search(r'"nickname"\s*:\s*"([^"]{1,80})"', room)
+    start = re.search(r'"startTime"\s*:\s*(\d{10})\b', room)
+    return Live(title=_clean_title(_json_str(title.group(1))) if title else "",
+                viewers=int(viewers.group(1)) if viewers else None,
+                avatar=_json_str(avatar.group(1)) if avatar else "", name=_json_str(name.group(1)) if name else "",
+                since=float(start.group(1)) if start else None)
 
 
 def _unescape(text: str) -> str:
@@ -123,9 +207,12 @@ def parse_kick(data) -> Live | None:
         return None
     cats = stream.get("categories") or []
     thumb = stream.get("thumbnail") or {}
+    user = data.get("user") if isinstance(data.get("user"), dict) else {}
     return Live(title=str(stream.get("session_title") or ""), viewers=stream.get("viewer_count"),
                 game=str(cats[0].get("name") or "") if cats and isinstance(cats[0], dict) else "",
-                thumbnail=str(thumb.get("url") or "") if isinstance(thumb, dict) else "")
+                thumbnail=str(thumb.get("url") or "") if isinstance(thumb, dict) else "",
+                avatar=str(user.get("profile_pic") or ""), name=str(user.get("username") or ""),
+                since=_iso(stream.get("start_time") or stream.get("created_at")))
 
 
 def parse_twitch(data) -> dict[str, Live]:
@@ -135,15 +222,29 @@ def parse_twitch(data) -> dict[str, Live]:
             continue
         out[str(s.get("user_login") or "").lower()] = Live(
             title=str(s.get("title") or ""), game=str(s.get("game_name") or ""), viewers=s.get("viewer_count"),
-            thumbnail=str(s.get("thumbnail_url") or "").replace("{width}", "640").replace("{height}", "360"))
+            thumbnail=str(s.get("thumbnail_url") or "").replace("{width}", "640").replace("{height}", "360"),
+            name=str(s.get("user_name") or ""), since=_iso(s.get("started_at")))
     return out
+
+
+def _iso(value) -> float | None:
+    """'2026-12-08T17:55:00Z' (or '2026-12-08 17:55:00') -> a timestamp, None if it can't be read."""
+    from datetime import datetime, timezone
+    text = str(value or "").strip().replace(" ", "T")
+    if not text:
+        return None
+    try:
+        when = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (when if when.tzinfo else when.replace(tzinfo=timezone.utc)).timestamp()
 
 
 class Streamers(Plugin):
     NAME = "Streamers"
     ICON = "📺"
     DESCRIPTION = ("Who streams on your server: live streams on the player website (/streams, watch right there) and "
-                   "an announcement in Discord when someone goes live – Twitch, Kick and YouTube.")
+                   "a live alert in Discord when someone goes live (picture, title, viewers, Watch button) – Twitch, Kick, YouTube and TikTok.")
     SETTINGS = (
         Setting("streamers", "Streamers", "textarea", "",
                 help="One per line: platform | channel | in-game name (optional), e.g.  twitch | kryvon_live | "
@@ -154,6 +255,13 @@ class Streamers(Plugin):
                 help="Empty = no announcements (the website and /streams still show who's live)."),
         Setting("role", "Role to ping when someone goes live (optional)", "role", None,
                 help="Pinged once per stream (not again if the stream comes back within 30 minutes)."),
+        Setting("ping_everyone", "Ping @everyone when someone goes live", "bool", False,
+                help="Once per stream and at most once an hour for all streamers together (otherwise the role above "
+                     "is pinged). The bot needs the Mention Everyone permission in the channel. Only admins can "
+                     "switch this on – not the AI."),
+        Setting("message", "Alert text", "text", DEFAULT_MESSAGE,
+                help="Shown above the alert. {streamer}, {platform} and {title} are filled in, e.g.  "
+                     "Come join the live!! {streamer} is live on {platform}."),
         Setting("website", "Show the Streams page on the website", "bool", True),
         Setting("twitch_client_id", "Twitch Client ID", "text", "",
                 help="Free: dev.twitch.tv/console → Register Your Application (category: Other, OAuth redirect "
@@ -170,6 +278,7 @@ class Streamers(Plugin):
         self._last_check = 0.0
         self._problem = ""
         self._session: aiohttp.ClientSession | None = None
+        self._twitch_avatars: dict[str, str] = {}
 
     # ------------------------------------------------------------ Card
 
@@ -222,6 +331,18 @@ class Streamers(Plugin):
                     self._twitch_token = None
                     raise RuntimeError("Twitch login expired – trying again next time.")
                 out.update(parse_twitch(await r.json(content_type=None)))
+        missing = [login for login in out if login not in self._twitch_avatars]
+        if missing:
+            try:
+                async with http.get("https://api.twitch.tv/helix/users", params=[("login", x) for x in missing[:100]],
+                                    headers={"Client-Id": cid, "Authorization": f"Bearer {self._twitch_token[0]}"}) as r:
+                    users = (await r.json(content_type=None)).get("data") or [] if r.status == 200 else []
+                for u in users:
+                    self._twitch_avatars[str(u.get("login") or "").lower()] = str(u.get("profile_image_url") or "")
+            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, AttributeError):
+                pass                                            # the alert just has no picture
+        for login, live in out.items():
+            live.avatar = self._twitch_avatars.get(login, "")
         return out
 
     async def _kick(self, slug: str) -> Live | None:
@@ -319,20 +440,67 @@ class Streamers(Plugin):
     # ------------------------------------------------------------ Discord
 
     def embed(self, s: Streamer, info: Live, *, ended: bool = False) -> discord.Embed:
-        e = discord.Embed(title=(info.title or f"{s.channel} is live")[:256], url=s.url,
-                          colour=discord.Colour(0x4F545C if ended else COLOURS[s.platform]))
-        e.set_author(name=f"{ICONS[s.platform]} {s.channel} " + ("was live" if ended else f"is live on {s.platform.title()}"))
-        if info.game:
-            e.add_field(name="Playing", value=info.game[:100])
+        """The alert: who, where, since when, the title and viewers – with the streamer's picture."""
+        who = discord.utils.escape_markdown(info.name or s.channel.lstrip("@"))
+        platform = NAMES[s.platform]
+        if ended:
+            e = discord.Embed(title=f"⚫ {who} was live on {platform}"[:256], url=s.channel_url,
+                              description=f"Stream ended after {_duration(time.time() - info.started)}.",
+                              colour=discord.Colour(0x4F545C))
+        else:
+            e = discord.Embed(title=f"🔴 {who} is LIVE on {platform}!"[:256], url=s.url, description="Currently live",
+                              colour=discord.Colour(COLOURS[s.platform]))
+        e.add_field(name="Streamer", value=discord.utils.escape_markdown(s.channel)[:100])
+        e.add_field(name="Platform", value=platform)
+        if not ended:
+            since = int(info.since or info.started)
+            e.add_field(name="Live since", value=f"<t:{since}:f> (<t:{since}:R>)")
         if info.viewers is not None and not ended:
             e.add_field(name="Viewers", value=f"{info.viewers:,}".replace(",", " "))
+        if info.game:
+            e.add_field(name="Playing", value=info.game[:100])
         if s.player:
             e.add_field(name="In-game", value=s.player[:64])
-        if ended:
-            e.description = f"Stream ended after {_duration(time.time() - info.started)}."
-        elif info.thumbnail:
+        if info.title:
+            e.add_field(name="Title", value=discord.utils.escape_markdown(info.title)[:1000], inline=False)
+        if info.avatar.startswith("https://"):
+            e.set_thumbnail(url=info.avatar)
+        if not ended and info.thumbnail.startswith("https://"):
             e.set_image(url=info.thumbnail + ("&" if "?" in info.thumbnail else "?") + f"t={int(time.time() // 300)}")
         return e
+
+    @staticmethod
+    def buttons(s: Streamer, *, ended: bool = False) -> discord.ui.View:
+        view = discord.ui.View(timeout=None)
+        view.add_item(discord.ui.Button(label=f"{'Channel' if ended else 'Watch'} on {NAMES[s.platform]}",
+                                        url=s.channel_url if ended else s.url))
+        return view
+
+    def alert_text(self, s: Streamer, info: Live) -> str:
+        """The admin's alert text with {streamer}, {platform}, {title}; mentions in it can't ping (only the setting)."""
+        text = str(self.setting("message") or "").strip() or DEFAULT_MESSAGE
+        values = {"streamer": f"**{discord.utils.escape_markdown(info.name or s.channel.lstrip('@'))}**",
+                  "platform": NAMES[s.platform], "title": discord.utils.escape_markdown(info.title or "")}
+        text = re.sub(r"\{(streamer|platform|title)\}", lambda m: values[m.group(1)], text)
+        text = re.sub(r"@(everyone|here)", "@\u200b\\1", text)
+        return f"{ICONS[s.platform]} {text}"[:1800]
+
+    async def _send_alert(self, channel, s: Streamer, info: Live):
+        """Posts a new alert. Pings @everyone if switched on (at most once an hour), else the chosen role."""
+        content, embed, view = self.alert_text(s, info), self.embed(s, info), self.buttons(s)
+        last = float(self.data.get("everyone_at") or 0)
+        if self.setting("ping_everyone") and time.time() - last >= EVERYONE_GAP:
+            try:
+                msg = await channel.send(content="@everyone " + content, embed=embed, view=view,
+                                         allowed_mentions=discord.AllowedMentions(everyone=True, users=False,
+                                                                                  roles=False))
+            except discord.HTTPException as exc:
+                self.log.warning("Stream alert to #%s failed: %s", getattr(channel, "id", "?"), exc)
+                return None
+            self.data.set("everyone_at", time.time())
+            return msg
+        role = self.setting("role")
+        return await self.post(channel, content, embed=embed, view=view, ping_role=int(role) if role else None)
 
     async def _announce(self, s: Streamer, info: Live, *, update: bool = False) -> None:
         channel = self.channel(self.setting("channel"))
@@ -342,21 +510,19 @@ class Streamers(Plugin):
         msg = None
         recent = saved and time.time() - saved.get("ended", time.time()) < REANNOUNCE_AFTER
         if saved.get("id") and (update or recent):
+            if recent and not update:
+                info.started = saved.get("started", info.started)
             try:
                 msg = await channel.fetch_message(int(saved["id"]))
-                await msg.edit(embed=self.embed(s, info))
+                await msg.edit(embed=self.embed(s, info), view=self.buttons(s))
             except discord.HTTPException:
                 msg = None
             if msg is not None:
-                if recent and not update:
-                    info.started = saved.get("started", info.started)
                 self.data.set(f"msg:{s.key}", {"id": msg.id, "started": info.started})
                 return
         if update:
             return
-        role = self.setting("role")
-        msg = await self.post(channel, f"{ICONS[s.platform]} **{discord.utils.escape_markdown(s.channel)}** is live!",
-                              embed=self.embed(s, info), ping_role=int(role) if role else None)
+        msg = await self._send_alert(channel, s, info)
         if msg is not None:
             self.data.set(f"msg:{s.key}", {"id": msg.id, "started": info.started})
 
@@ -367,7 +533,7 @@ class Streamers(Plugin):
             return
         try:
             msg = await channel.fetch_message(int(saved["id"]))
-            await msg.edit(content=None, embed=self.embed(s, info, ended=True))
+            await msg.edit(content=None, embed=self.embed(s, info, ended=True), view=self.buttons(s, ended=True))
         except discord.HTTPException:
             pass
         self.data.set(f"msg:{s.key}", {**saved, "ended": time.time()})
