@@ -65,6 +65,13 @@ Every server runs on one of two bots:
     the new Discord; the bot is then bound there and leaves the old one. To disconnect from the game server, the customer switches off
     *Settings → RCON → Connected to the game server* in their panel (`RCON_ENABLED`); the RCON details stay saved,
     and HQ shows "RCON switched off by the customer" instead of "RCON connection lost".
+  * **Owners page** (owner panel → Admin → Owners, owners only): invite people (owner or staff, a one-time link);
+    **Set password** for someone else (16+ characters, confirmed with your own 2FA code) and **Reset link** (a one-time
+    link, 48 h, where they choose a new password and get a new 2FA key; their passkeys are removed). Either signs them
+    out everywhere: browser sessions issued before `owners.pw_changed_at` stop working and their Android-app tokens are
+    deleted. **🔑 My login** (`/account`, staff too): change your own password or make a new 2FA key (current password +
+    2FA code). 2FA is required for every owner and staff login: a password login always needs the TOTP code, the only
+    other way in is a passkey.
   * **Reset RCON** (owner panel → server, also staff): clears the server's RCON IP/port/password and switches RCON
     off (`provisioning.reset_rcon`), then restarts it. The bot keeps running in Discord; the customer enters a fresh
     game server on the panel's **🚚 Migrate** page. Saved game servers are cleared too (`RCON_RESET_AT`).

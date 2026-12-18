@@ -48,6 +48,20 @@ def subject_of(db: DB, kind: str, request) -> str | None:
     return str(data["sub"])
 
 
+def revoke_subject(db: DB, kind: str, subject: str) -> int:
+    """Signs one person out of the app everywhere (e.g. after their password changed). Returns how many tokens."""
+    gone = 0
+    for row in db.q("SELECT key, value FROM settings_kv WHERE key LIKE ?", (f"apptok:{kind}:%",)):
+        try:
+            sub = json.loads(row["value"]).get("sub")
+        except (ValueError, AttributeError):
+            continue
+        if str(sub) == str(subject):
+            db.run("DELETE FROM settings_kv WHERE key = ?", (row["key"],))
+            gone += 1
+    return gone
+
+
 def revoke(db: DB, kind: str, request) -> None:
     token = request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
     if token:
