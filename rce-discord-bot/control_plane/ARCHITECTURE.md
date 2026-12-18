@@ -451,6 +451,10 @@ python3 -m control_plane links                          # where everything is
 ```
 * **Everything in the browser:** the one-time link signs you in once (15 minutes; `setup`: 30). Without an owner
   account it first lets you create yours and shows your 2FA key.
+* **Locked out** (forgot the password, lost the 2FA app): run `sudo python3 -m control_plane login-link` on the
+  server and open the link. Fill in a new password (twice) – optionally the username, empty = the first owner – and
+  you get a new 2FA key; the old key and the passkeys stop working and other logins are signed out. Left empty, the
+  link just signs you in.
 * **Settings page:** owner panel → **⚙️ Settings** holds the domain, DeepSeek key, shared bot, Stripe, management
   Discord, owner panel address/IP allowlist, updates and the memory limit.
   * Secrets show only as `set ••••1234`; leave a field empty to keep the value.

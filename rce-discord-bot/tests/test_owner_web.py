@@ -544,3 +544,45 @@ def test_owners_change_passwords_reset_logins_and_2fa_stays_required(cp):  # noq
             await staff.close()
             await boss.close()
     asyncio.run(scenario())
+
+
+def test_login_link_resets_a_forgotten_password_and_2fa(cp):  # noqa: F811
+    import asyncio
+
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from control_plane import websettings
+    from control_plane.web import build_owner
+    from web.users import verify_password
+
+    async def changed():
+        pass
+
+    async def scenario():
+        old = TestClient(TestServer(build_owner(cp.db, cp.box, cp.settings, changed)))
+        await old.start_server()
+        c = TestClient(old.server)
+        try:
+            await old.post(f"/once/{websettings.new_login_link(cp.db)}",
+                           data={"username": "boss", "password": "owner-password-123"})
+            secret = cp.db.one("SELECT totp_secret FROM owners WHERE username = 'boss'")["totp_secret"]
+            assert (await old.get("/settings", allow_redirects=False)).status == 200
+            token = websettings.new_login_link(cp.db)
+            assert "Forgot your password" in await (await c.get(f"/once/{token}")).text()
+            bad = await (await c.post(f"/once/{token}", data={"password": "short", "password2": "short"})).text()
+            assert "16+" in bad                                                    # the link isn't used up by that
+            page = await (await c.post(f"/once/{token}", data={"password": "brand-new-pass-1234",
+                                                               "password2": "brand-new-pass-1234"})).text()
+            row = cp.db.one("SELECT * FROM owners WHERE username = 'boss'")
+            assert "New password set" in page and row["totp_secret"] != secret and row["totp_secret"] in page
+            assert verify_password("brand-new-pass-1234", row["password_hash"])
+            assert (await c.get("/settings", allow_redirects=False)).status == 200    # signed in
+            assert (await old.get("/settings", allow_redirects=False)).status == 303  # the old login is out
+            # an empty form just signs in, nothing changes
+            token = websettings.new_login_link(cp.db)
+            await c.post(f"/once/{token}", data={})
+            assert cp.db.one("SELECT totp_secret FROM owners WHERE username = 'boss'")["totp_secret"] == row["totp_secret"]
+        finally:
+            await c.close()
+            await old.close()
+    asyncio.run(scenario())

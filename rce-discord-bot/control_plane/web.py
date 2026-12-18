@@ -2032,7 +2032,13 @@ its website – their panel → <b>🧪 Playground bot ↗</b> (same login).</p>
         fields_ = ("<p>No owner account exists yet – create yours (you'll get a 2FA key for your authenticator app):"
                    "</p><input name=username placeholder=Username required pattern='[A-Za-z0-9_.-]{3,32}'> "
                    "<input name=password type=password placeholder='Password (16+ characters)' required minlength=16>"
-                   "<br><br>") if first else ""
+                   "<br><br>") if first else (
+            "<p><b>Forgot your password or lost your 2FA app?</b> Fill these in to set a new password – you also get a "
+            "new 2FA key (the old one and your passkeys stop working, your other logins are signed out). Leave them "
+            "empty to just sign in.</p><input name=username placeholder='Username (empty = the first owner)' "
+            "pattern='[A-Za-z0-9_.-]{3,32}' autocomplete=username> <input name=password type=password "
+            "placeholder='New password (16+ characters)' minlength=16 autocomplete=new-password> <input "
+            "name=password2 type=password placeholder='New password again' autocomplete=new-password><br><br>")
         return page("One-time login", f"""<h1>Owner panel – one-time login</h1><div class=card>
 <form method=post action={P}/once/{esc(token)}>{fields_}<button>{'Create account and sign in' if first else 'Sign in'}
 </button></form><p class=muted>The link stops working after this.</p></div>""")
@@ -2051,10 +2057,22 @@ its website – their panel → <b>🧪 Playground bot ↗</b> (same login).</p>
         if first and (not re.fullmatch(r"[A-Za-z0-9_.-]{3,32}", username) or len(password) < 16):
             return page("Not possible", "<div class=card><p class=err>Username: 3–32 letters/digits; password: 16+ "
                                         f"characters.</p><a href={P}/once/{esc(request.match_info['token'])}>Back</a></div>")
+        back = f"<a href={P}/once/{esc(request.match_info['token'])}>Back</a></div>"
+        target = None
+        if not first:                                     # an existing owner: maybe a new password + 2FA key
+            target = db.one("SELECT username FROM owners WHERE username = ?", (username,)) if username else \
+                db.one("SELECT username FROM owners ORDER BY rowid LIMIT 1")
+            if target is None:
+                return page("Not possible", f"<div class=card><p class=err>There's no login called "
+                                            f"{esc(username)}.</p>{back}")
+            if password and (len(password) < 16 or password != str(data.get("password2", ""))):
+                return page("Not possible", "<div class=card><p class=err>The new password needs 16+ characters, "
+                                            f"the same twice.</p>{back}")
         if not websettings.use_login_link(db, request.match_info["token"]):
             db.audit("system", "owner.login_link_failed", detail=ip)
             raise go("/login?e=Link+expired+or+used")
         extra = ""
+        stamp = 0
         if first:
             totp = new_secret()
             db.run("INSERT INTO owners (username, password_hash, totp_secret) VALUES (?, ?, ?)",
@@ -2065,11 +2083,23 @@ its website – their panel → <b>🧪 Playground bot ↗</b> (same login).</p>
                      f"<p class=muted>Or open: <code>{esc(otpauth_uri(totp, username, 'RCE SaaS owner'))}</code></p>"
                      "<p>You need it with your password for every normal login.</p></div>")
         else:
-            username = db.one("SELECT username FROM owners ORDER BY rowid LIMIT 1")["username"]
+            username = target["username"]
+            if password:                                  # locked out: new password + new 2FA key
+                totp = new_secret()
+                db.run("UPDATE owners SET password_hash = ?, totp_secret = ? WHERE username = ?",
+                       (hash_password(password), totp, username))
+                passkeys.remove_user(username)
+                stamp = end_logins(username)
+                db.audit(f"owner:{username}", "owner.reset", detail=f"one-time link from {ip}")
+                extra = (f"<div class=card><h2>✅ New password set – your new 2FA key, add it now</h2><p>Authenticator "
+                         f"app → add account → enter key manually (time-based, 6 digits):</p><p><code "
+                         f"style='font-size:1.2rem'>{esc(totp)}</code></p><p class=muted>Or open: <code>"
+                         f"{esc(otpauth_uri(totp, username, 'RCE SaaS owner'))}</code></p><p>The old key and your "
+                         "passkeys don't work any more – make a new passkey under Settings if you like.</p></div>")
         db.audit(f"owner:{username}", "owner.login", detail=f"one-time link from {ip}")
         resp = page("Signed in", f"<h1>Signed in as {esc(username)}</h1>{extra}<p><a href={P}/settings>⚙️ Settings"
                                  f"</a> · <a href={P}/>Owner panel</a></p>")
-        sess.issue(resp, f"o:{username}", request, path=P or "/")
+        sess.issue(resp, f"o:{username}", request, path=P or "/", at=stamp + 1 if stamp else None)
         return resp
 
     # ------------------------------------------------------------ More owners (invites)
