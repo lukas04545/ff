@@ -1096,6 +1096,7 @@ def build_owner(db: DB, box: SecretBox, settings: Settings, changed: Callable[[]
         if allow_ips and _client_ip(request) not in allow_ips:
             raise web.HTTPNotFound()                     # don't even show that a panel exists here
         sub = sess.subject(request)
+        passkeys.reload()                                # resets from the command line take effect at once
         staff = bool(sub and sub.startswith("o:") and role_of(sub[2:]) == "staff")
         is_staff.set(staff)
         if staff:
@@ -1144,7 +1145,8 @@ type=password placeholder=Password required> <input name=code inputmode=numeric 
 <button>Sign in</button></form>
 <form class=passkey-form><p><button type=button data-passkey=login data-passkey-url="{P}/login/passkey">🔑 Sign in with
 a passkey</button> <span class="passkey-msg err"></span></p></form><p class=muted>No login yet, or locked out? On the
-server run <code>python3 -m control_plane login-link</code> – it prints a one-time link.</p></div>""")
+server run <code>python3 -m control_plane login-link</code> – it prints a one-time link (it can also set a new
+password and 2FA key) – or <code>python3 -m control_plane reset-login &lt;name&gt;</code>.</p></div>""")
 
     # ------------------------------------------------------------ Passkeys (web/passkeys.py)
 
@@ -2220,11 +2222,8 @@ link – it works once, for 48 hours (shown only now):</p><pre style="white-spac
     def end_logins(name: str) -> int:
         """Every browser login (owner() compares the time) and every app token of this person stops working.
         Returns the stamp; a login that should stay is issued with at=stamp + 1."""
-        from control_plane import app_api
-        stamp = int(time.time())
-        db.run("UPDATE owners SET pw_changed_at = ? WHERE username = ?", (stamp, name))
-        app_api.revoke_subject(db, "o", name)
-        return stamp
+        from control_plane import owner_reset
+        return owner_reset.end_logins(db, name)
 
     def new_password_problem(data: dict) -> str:
         password = str(data.get("password") or "")

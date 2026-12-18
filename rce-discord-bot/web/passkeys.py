@@ -266,6 +266,12 @@ class PasskeyStore:
         self._lock = threading.Lock()
         self._data = self._read()
 
+    def reload(self) -> None:
+        """Read the store again – another process (e.g. a reset from the command line) may have changed it."""
+        fresh = self._read()
+        with self._lock:
+            self._data = fresh
+
     def _read(self) -> dict:
         try:
             if self._load is not None:

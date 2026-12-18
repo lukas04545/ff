@@ -586,3 +586,72 @@ def test_login_link_resets_a_forgotten_password_and_2fa(cp):  # noqa: F811
             await c.close()
             await old.close()
     asyncio.run(scenario())
+
+
+def test_reset_logins_from_the_command_line(cp, capsys, monkeypatch):  # noqa: F811
+    import asyncio
+    import re as _re
+    from types import SimpleNamespace as NS
+
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from control_plane import app_api, cli, websettings
+    from control_plane.web import build_owner
+    from web.totp import new_secret
+    from web.users import hash_password, verify_password
+
+    async def changed():
+        pass
+
+    async def scenario():
+        boss = TestClient(TestServer(build_owner(cp.db, cp.box, cp.settings, changed)))
+        await boss.start_server()
+        fresh = TestClient(boss.server)
+        try:
+            await boss.post(f"/once/{websettings.new_login_link(cp.db)}",
+                            data={"username": "boss", "password": "owner-password-123"})
+            cp.db.run("INSERT INTO owners (username, password_hash, totp_secret, role) VALUES (?, ?, ?, 'staff')",
+                      ("helper", hash_password("helper-password-12345"), new_secret()))
+            assert (await boss.get("/settings", allow_redirects=False)).status == 200
+            token = app_api.issue(cp.db, "o", "boss")
+            cp.db.run("INSERT OR REPLACE INTO settings_kv (key, value) VALUES ('owner_passkeys', ?)",
+                      ('{"boss": {"handle": "x", "keys": [{"id": "k1"}]}}',))
+            old = cp.db.one("SELECT totp_secret FROM owners WHERE username = 'boss'")["totp_secret"]
+
+            # one login: a new password and 2FA key, passkeys gone, every login signed out
+            assert cli.cmd_reset_login(NS(username="Boss", password="short", keep_2fa=False, keep_passkeys=False),
+                                       cp.settings) == 1                                 # 16+ characters
+            assert cli.cmd_reset_login(NS(username="boss", password="cli-new-password-1", keep_2fa=False,
+                                          keep_passkeys=False), cp.settings) == 0
+            out = capsys.readouterr().out
+            row = cp.db.one("SELECT * FROM owners WHERE username = 'boss'")
+            assert verify_password("cli-new-password-1", row["password_hash"]) and row["totp_secret"] != old
+            assert row["totp_secret"] in out and "otpauth://" in out
+            assert "boss" not in cp.db.one("SELECT value FROM settings_kv WHERE key = 'owner_passkeys'")["value"]
+            assert cp.db.one("SELECT 1 FROM settings_kv WHERE key = ?", (app_api._key("o", token),)) is None
+            assert (await boss.get("/settings", allow_redirects=False)).status == 303        # signed out at once
+            assert cli.cmd_reset_login(NS(username="nobody", password=None, keep_2fa=False, keep_passkeys=False),
+                                       cp.settings) == 1
+
+            # everybody: locked, each with a one-time link
+            monkeypatch.setattr("builtins.input", lambda _: "no")
+            assert cli.cmd_reset_all_logins(NS(yes=False), cp.settings) == 1                 # not confirmed
+            assert verify_password("cli-new-password-1",
+                                   cp.db.one("SELECT password_hash FROM owners WHERE username = 'boss'")["password_hash"])
+            assert cli.cmd_reset_all_logins(NS(yes=True), cp.settings) == 0
+            out = capsys.readouterr().out
+            for name, pw in (("boss", "cli-new-password-1"), ("helper", "helper-password-12345")):
+                row = cp.db.one("SELECT password_hash FROM owners WHERE username = ?", (name,))
+                assert not verify_password(pw, row["password_hash"])                         # locked
+            links = _re.findall(r"http://127\.0\.0\.1:\d+(/invite/[A-Za-z0-9_-]+)", out)
+            assert len(links) == 2 and "boss (owner)" in out and "helper (staff)" in out
+            page = await (await fresh.post(links[0], data={"password": "after-reset-pass-123"})).text()
+            assert "2FA key" in page
+            assert verify_password("after-reset-pass-123",
+                                   cp.db.one("SELECT password_hash FROM owners WHERE username = 'boss'")["password_hash"])
+            assert (await fresh.get("/settings", allow_redirects=False)).status == 200       # boss is back in
+            assert cli.cmd_owners(NS(), cp.settings) == 0 and "helper" in capsys.readouterr().out
+        finally:
+            await fresh.close()
+            await boss.close()
+    asyncio.run(scenario())

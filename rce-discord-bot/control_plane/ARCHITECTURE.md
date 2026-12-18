@@ -448,6 +448,9 @@ python3 -m control_plane setup --domain yourdomain.com  # first time: writes /et
 python3 -m control_plane run                            # systemd service, Restart=always
 python3 -m control_plane login-link                     # any time later: a one-time link to the owner panel
 python3 -m control_plane links                          # where everything is
+python3 -m control_plane owners                         # every owner-panel login
+python3 -m control_plane reset-login <name>             # new password (asked) + new 2FA key for one login
+python3 -m control_plane reset-all-logins               # lock EVERY login; prints a one-time link (48 h) for each
 ```
 * **Everything in the browser:** the one-time link signs you in once (15 minutes; `setup`: 30). Without an owner
   account it first lets you create yours and shows your 2FA key.
@@ -455,6 +458,11 @@ python3 -m control_plane links                          # where everything is
   server and open the link. Fill in a new password (twice) – optionally the username, empty = the first owner – and
   you get a new 2FA key; the old key and the passkeys stop working and other logins are signed out. Left empty, the
   link just signs you in.
+* **From SSH only:** `sudo python3 -m control_plane reset-login <name>` asks for a new password and prints a new 2FA
+  key (`--keep-2fa`, `--keep-passkeys`, `--password`); passkeys are removed and every browser login and app token of
+  that person is signed out. `reset-all-logins` (asks you to type RESET, or `--yes`) locks every owner and staff
+  login at once – after a leak, say – and prints one one-time link per person (48 h) to choose a new password and
+  get a new 2FA key. The running owner panel re-reads passkeys on every request, so these take effect at once.
 * **Settings page:** owner panel → **⚙️ Settings** holds the domain, DeepSeek key, shared bot, Stripe, management
   Discord, owner panel address/IP allowlist, updates and the memory limit.
   * Secrets show only as `set ••••1234`; leave a field empty to keep the value.
