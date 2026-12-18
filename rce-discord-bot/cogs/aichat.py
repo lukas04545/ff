@@ -221,6 +221,9 @@ class AIChat(commands.Cog):
     async def on_message(self, message: discord.Message) -> None:
         if message.author.bot or message.guild is None or message.webhook_id is not None:
             return
+        from support import ai_ignore
+        if ai_ignore.is_ignored(self.bot, message.author.id):
+            return                                   # "never answer them again" (management AI)
         if not self.watching(message.channel.id):
             if self.staff_mention(message):
                 await self.answer_staff(message)

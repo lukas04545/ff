@@ -6,6 +6,7 @@
   an old address of an adopted server (host_alias:<host> in settings_kv) -> that server
   a customer's own domain (domains table, paid add-on; arrives via Cloudflare for SaaS) -> that server
 
+Banned IP addresses (ipbans.py, owner panel → 🚫 IP bans) get "Access blocked" here, before anything else.
 X-Forwarded-For is always set to the visitor (the tenant treats 127.0.0.1 WITHOUT it as "this PC" – trusted), and
 the Host header is kept, so the tenant's own same-origin checks see its real address.
 """
@@ -15,12 +16,17 @@ import aiohttp
 from aiohttp import web
 from multidict import CIMultiDict
 
+from control_plane import ipbans
 from control_plane.db import DB
 from control_plane.settings import Settings
 
 HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers",
        "transfer-encoding", "upgrade", "host", "content-length"}
 MAX_BODY = 2 * 1024 * 1024
+BLOCKED_PAGE = ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+                "<title>Access blocked</title><body style='font-family:sans-serif;background:#0b0e1a;color:#e8ecf8;"
+                "display:flex;align-items:center;justify-content:center;height:90vh;margin:0;text-align:center'>"
+                "<div><h1>⛔ Access blocked</h1><p>Your address isn't allowed on this site.</p></div>")
 
 
 def _host(request: web.Request) -> str:
@@ -56,6 +62,11 @@ def middleware(db: DB, settings: Settings):
 
     @web.middleware
     async def proxy(request: web.Request, handler):
+        # every website, the portal and the owner panel; both the visitor Cloudflare names and the connection itself
+        if any(ipbans.banned(db, ip) is not None
+               for ip in {(request.headers.get("CF-Connecting-IP") or "").strip(), request.remote or ""} if ip):
+            raise web.HTTPForbidden(text=BLOCKED_PAGE, content_type="text/html",
+                                    headers={"Cache-Control": "no-store"})
         kind, row = resolve(db, settings, _host(request))
         if kind == "portal":
             return await handler(request)

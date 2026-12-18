@@ -707,7 +707,9 @@ class Tickets(commands.Cog):
         if ticket is None:
             return
         if message.author.id != ticket["user_id"] and self.is_staff(message.author):
-            if self.staff_tagged_me(message) and self.ai.enabled:
+            from support import ai_ignore
+            if self.staff_tagged_me(message) and self.ai.enabled \
+                    and not ai_ignore.is_ignored(self.bot, message.author.id):
                 # staff @mentioned the AI: it answers now – even after staff took over (no takeover for this)
                 self._generation[message.channel.id] += 1
                 asyncio.create_task(self._staff_asked(message.channel))
@@ -729,7 +731,9 @@ class Tickets(commands.Cog):
                     await message.channel.send(AI_PREFIX + "Glad I could help! Closing the ticket. 👋")
                     await self._close(message.channel, ticket, message.author, RESOLVED_REASON)
                     return
-        if ticket["ai_enabled"] and not ticket["staff_joined"] and self.ai.enabled:
+        from support import ai_ignore
+        if ticket["ai_enabled"] and not ticket["staff_joined"] and self.ai.enabled \
+                and not ai_ignore.is_ignored(self.bot, message.author.id):      # ignored: staff answer, not the AI
             self._schedule_ai(message.channel)
 
     def staff_tagged_me(self, message: discord.Message) -> bool:
