@@ -133,13 +133,13 @@ CSRF_HEADER = "X-Requested-With"
 ROOT_RESERVED = {"api", "static", "img", "hooks", "admin", "auth", "p", "play", "internal"}
 OWNER_ONLY_PREFIXES = ("/api/settings", "/api/restart", "/api/setup", "/api/users", "/api/update", "/api/backups",
                        "/api/plugins", "/api/webshop", "/api/item-images", "/api/protection", "/api/br",
-                       "/api/honeypot", "/api/themes", "/api/allplugins", "/api/shield")
+                       "/api/honeypot", "/api/themes", "/api/allplugins", "/api/shield", "/api/ai-chat")
 # The management AI (cogs/manager_ai.py) uses the panel's own API with a session of its own ("Management AI",
 # owner rights, a per-start secret key – nobody can log in as it). Never for these (any method):
 AI_USER = "Management AI"
 AI_BLOCKED = ("/api/login", "/api/logout", "/api/reauth", "/api/2fa", "/api/passkeys", "/api/account", "/api/users",
               "/api/restart",
-              "/api/update", "/api/backups", "/api/setup", "/api/honeypot", "/api/switch", "/api/command")
+              "/api/update", "/api/backups", "/api/setup", "/api/honeypot", "/api/switch", "/api/command", "/api/ai-chat")
 # … and these only for reading (no changes): servers, the domain, gift cards (money), plugin code/files
 RCON_OFF_NOTE = "RCON switched off by the customer (Settings → RCON)"
 AI_BLOCKED_WRITES = ("/api/servers", "/api/settings/power", "/api/settings/cloudflare-domain", "/api/webshop/giftcards",
@@ -439,6 +439,8 @@ class WebInterface:
         self._passkey_challenges = Challenges()
         self.honeypot = HoneypotLog(secret_path.parent / "web_honeypot.json")
         self.system = SystemMonitor()                            # CPU / memory for the System page
+        from web.ai_chat import PanelChat
+        self.ai_chat = PanelChat(bot)
         self.themes = ThemeStore(secret_path.parent / "web_themes.json", default_file())
         self._proxy_session: aiohttp.ClientSession | None = None   # other servers' panels through this address
         self._honeypot_told: dict[str, float] = {}               # ip:kind -> last admin log line (no flooding)
@@ -543,6 +545,10 @@ class WebInterface:
         r.add_post("/api/2fa/enable", self.two_factor_enable)
         r.add_post("/api/2fa/disable", self.two_factor_disable)
         r.add_get("/api/me", self.me)
+        r.add_get("/api/ai-chat", self.ai_chat_state)
+        r.add_post("/api/ai-chat", self.ai_chat_send)
+        r.add_post("/api/ai-chat/confirm", self.ai_chat_confirm)
+        r.add_post("/api/ai-chat/clear", self.ai_chat_clear)
         r.add_get("/api/status", self.status)
         r.add_get("/api/settings", self.get_settings)
         r.add_put("/api/settings", self.put_settings)
@@ -2798,9 +2804,39 @@ autocomplete=new-password></label><button>Save and sign in</button></form>""")
                                   "playground": bool(getattr(getattr(self.bot, "bridge", None), "peer_url", "")),
                                   "user": request["user"], "role": request["role"],
                                   "hosted": saas_mode.enabled(), "hidden_views": saas_mode.hidden_views(),
+                                  "ai_chat": self.ai_chat.available(),
                                   **self._hosted_servers(),
                                   "skin": self.themes.get(request["user"]), "skin_options": self.themes.options(),
                                   **self._tunnel_info()})
+
+    # ------------------------------------------------------------ 🧠 Management AI chat (web/ai_chat.py)
+
+    def _chat_user(self, request: web.Request) -> str:
+        if request["user"] == AI_USER:                       # the AI never talks to itself through the panel
+            raise ApiError("Not for the management AI.", 403)
+        return request["user"]
+
+    async def ai_chat_state(self, request: web.Request) -> web.Response:
+        return web.json_response(self.ai_chat.state(self._chat_user(request)), headers={"Cache-Control": "no-store"})
+
+    async def ai_chat_send(self, request: web.Request) -> web.Response:
+        user = self._chat_user(request)
+        data = await self._json(request)
+        error = self.ai_chat.send(user, str(data.get("message") or ""), data.get("files"))
+        if error:
+            raise ApiError(error, 400)
+        return web.json_response({"ok": True, **self.ai_chat.state(user)})
+
+    async def ai_chat_confirm(self, request: web.Request) -> web.Response:
+        user = self._chat_user(request)
+        data = await self._json(request)
+        if not self.ai_chat.decide(user, data.get("id"), bool(data.get("ok"))):
+            raise ApiError("This action isn't waiting any more (2 minutes are over?).", 409)
+        return web.json_response({"ok": True})
+
+    async def ai_chat_clear(self, request: web.Request) -> web.Response:
+        self.ai_chat.clear(self._chat_user(request))
+        return web.json_response({"ok": True})
 
     @staticmethod
     def _hosted_servers() -> dict:

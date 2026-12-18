@@ -51,13 +51,13 @@ def prepare(data: bytes) -> str | None:
     return "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode()
 
 
-def attach(messages: list[dict], images: list[tuple[str, str]]) -> list[dict]:
+def attach(messages: list[dict], images: list[tuple[str, str]], note: str = NOTE) -> list[dict]:
     """Adds the pictures [(label, data URL)] to the last user message (a copy – the original stays text-only)."""
     if not images:
         return messages
     messages = [dict(m) for m in messages]
     last = next(i for i in range(len(messages) - 1, -1, -1) if messages[i]["role"] == "user")
-    parts: list[dict] = [{"type": "text", "text": str(messages[last]["content"])}, {"type": "text", "text": NOTE}]
+    parts: list[dict] = [{"type": "text", "text": str(messages[last]["content"])}, {"type": "text", "text": note}]
     for label, url in images:
         parts.append({"type": "text", "text": label})
         parts.append({"type": "image_url", "image_url": {"url": url}})

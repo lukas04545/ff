@@ -433,7 +433,7 @@ function route() {
   updateNavCounts();
   const main = $("#main");
   main.replaceChildren();
-  if (!isOwner() && (["settings", "users", "plugins", "makeplugin", "webstore", "protection", "servers", "honeypot", "br", "migrate"].includes(view) || view.startsWith("p/"))) {
+  if (!isOwner() && (["settings", "users", "plugins", "makeplugin", "webstore", "protection", "servers", "honeypot", "br", "migrate", "ai"].includes(view) || view.startsWith("p/"))) {
     main.append(h("h1", { text: "No access" }), h("p", { class: "muted", text: "Only owners can open this page. Ask the server owner if you need it." }));
     return;
   }
@@ -534,6 +534,7 @@ async function start() {
   const playground = $("#nav-playground");          // the playground bot's own website (when it's connected)
   playground.href = `${me.panel_path}/playground`;
   playground.classList.toggle("hidden", !me.playground);
+  $("#nav-ai").classList.toggle("hidden", !me.ai_chat || !isOwner() || setupMode);   // 🧠 management AI chat
   $("#whoami").replaceChildren(h("strong", { text: me.user }), h("small", { text: me.role === "owner" ? "Owner" : "Admin" }));
   $("#avatar").textContent = (me.user || "?").slice(0, 1);
   $("#account").classList.remove("hidden");        // everyone: password + two-factor login
@@ -1043,6 +1044,93 @@ views.account = async (main) => {
       const r = await act(() => api("/api/account/password", { method: "POST", body: { current: cur.value, new: npw.value } }), "Password changed").catch(() => null);
       if (r) { cur.value = npw.value = npw2.value = ""; }
     } }, cur, npw, npw2, h("button", { class: "primary", text: "Change password" }))));
+};
+
+// ------------------------------------------------------------------ 🧠 Management AI chat
+
+views.ai = async (main) => {
+  const log = h("div", { class: "aichat-log", "aria-live": "polite" });
+  const input = h("textarea", { rows: 2, maxlength: 3000, placeholder: "What should it do? e.g. \"make a kit Starter with a stone pickaxe and 500 wood\"" });
+  const send = h("button", { class: "primary", type: "submit", text: "Send" });
+  const clear = h("button", { class: "ghost small", type: "button", text: "Clear the conversation" });
+  const note = h("p", { class: "muted small" });
+  let last = "", poll = null, attached = [];
+  // 📎 text files (e.g. a list of kit add commands) and pictures – sent with the next message only
+  const picker = h("input", { type: "file", multiple: true, hidden: true,
+    accept: ".txt,.cfg,.ini,.json,.csv,.md,.log,.yml,.yaml,.lua,.cs,image/png,image/jpeg,image/webp,image/gif" });
+  const attach = h("button", { class: "ghost small", type: "button", text: "📎 Attach file", onclick: () => picker.click() });
+  const chips = h("div", { class: "aichat-files" });
+  const showChips = () => chips.replaceChildren(...attached.map((a, i) => h("span", { class: "aichat-file" },
+    (a.kind === "picture" ? "🖼️ " : "📄 ") + a.name,
+    h("button", { type: "button", class: "icon-btn", title: "Remove", text: "✕", onclick: () => { attached.splice(i, 1); showChips(); } }))));
+  const shrink = (file) => new Promise((resolve, reject) => {          // pictures: at most 1280 px, as JPEG
+    const img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, 1280 / Math.max(img.width, img.height));
+      const c = document.createElement("canvas");
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(img.src);
+      resolve(c.toDataURL("image/jpeg", 0.85));
+    };
+    img.onerror = () => reject(new Error(`${file.name}: not a picture`));
+    img.src = URL.createObjectURL(file);
+  });
+  picker.addEventListener("change", async () => {
+    for (const file of picker.files) {
+      if (attached.length >= 5) { toast("At most 5 files per message", true); break; }
+      try {
+        if (file.type.startsWith("image/")) attached.push({ kind: "picture", name: file.name, data: await shrink(file) });
+        else if (file.size > 300000) toast(`${file.name} is too big (at most 300 KB of text)`, true);
+        else attached.push({ kind: "text", name: file.name, text: await file.text() });
+      } catch (e) { toast(e.message, true); }
+    }
+    picker.value = "";
+    showChips();
+  });
+  const line = (role, text, done) => h("div", { class: "aichat-msg " + (role === "user" ? "aichat-mine" : "aichat-ai") },
+    h("div", { class: "aichat-who", text: role === "user" ? "You" : "🧠 AI" }),
+    h("div", { class: "aichat-text", text }),
+    (done || []).length ? h("ul", { class: "aichat-done" }, done.map((d) => h("li", { text: d }))) : null);
+  const decide = async (id, ok) => {
+    await act(() => api("/api/ai-chat/confirm", { method: "POST", body: { id, ok } })).catch(() => null);
+    refresh();
+  };
+  const render = (st) => {
+    const key = JSON.stringify([st.history, st.running, st.pending]);
+    if (key === last) return;
+    last = key;
+    log.replaceChildren(...st.history.map((m) => line(m.role, m.content, m.done)));
+    if (!st.history.length) log.append(h("p", { class: "muted", text: "Ask something, e.g. \"list the emote binds\" or \"give Bob the Starter kit\". Risky actions (console commands, deleting, a kit for everyone …) wait for your ✅." }));
+    if (st.pending) {
+      log.append(h("div", { class: "aichat-confirm" },
+        h("div", { text: "🧠 " + st.pending.text }),
+        h("div", { class: "row" },
+          h("button", { class: "primary", text: "✅ Do it", onclick: () => decide(st.pending.id, true) }),
+          h("button", { class: "ghost", text: "✖️ Cancel", onclick: () => decide(st.pending.id, false) })),
+        h("small", { class: "muted", text: "Cancelled by itself after 2 minutes." })));
+    } else if (st.running) log.append(h("div", { class: "aichat-msg aichat-ai working", text: "🧠 working …" }));
+    send.disabled = !!st.running || !st.available;
+    input.disabled = !st.available;
+    note.textContent = st.available ? "" : st.why_not;
+    log.scrollTop = log.scrollHeight;
+    clearTimeout(poll);
+    if (st.running && location.hash === "#ai") poll = setTimeout(refresh, 1200);
+  };
+  const refresh = async () => { const st = await api("/api/ai-chat").catch(() => null); if (st) render(st); };
+  const form = h("form", { class: "aichat-form", onsubmit: async (e) => {
+    e.preventDefault();
+    const text = input.value.trim();
+    if (!text && !attached.length) return;
+    const st = await act(() => api("/api/ai-chat", { method: "POST", body: { message: text, files: attached } })).catch(() => null);
+    if (st) { input.value = ""; attached = []; showChips(); render(st); }
+  } }, input, chips, h("div", { class: "row" }, send, attach, clear, picker));
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); } });
+  clear.addEventListener("click", async () => { await act(() => api("/api/ai-chat/clear", { method: "POST" })).catch(() => null); refresh(); });
+  main.append(h("h1", { text: "🧠 Management AI" }),
+    h("p", { class: "muted", text: "Tell it what to do on your server in plain words – kits, emote binds, teleports, zones, the store, plugins, settings, the console … It works like the management AI on Discord: risky actions wait for your ✅, and the hard limits always stay." }),
+    h("div", { class: "card aichat" }, log, form, note));
+  refresh();
 };
 
 // ------------------------------------------------------------------ Overview
