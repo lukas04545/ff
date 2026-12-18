@@ -85,7 +85,8 @@ NAV = (
                              ("suggestions", "💡", "Suggestions", "/suggestions"))),
     ("Shop", "teal", (("plans", "🛒", "Packages", "/plans"),
                     ("playground", "🧪", "Playground", "/playground"))),
-    ("Admin", "amber", (("settings", "⚙️", "Settings", "/settings"), ("owners", "🛡️", "Owners", "/owners"))),
+    ("Admin", "amber", (("settings", "⚙️", "Settings", "/settings"), ("owners", "🛡️", "Owners", "/owners"),
+                         ("ipbans", "🚫", "IP bans", "/ipbans"))),
 )
 BARE = {"Owner login", "One-time login", "Link used", "Signed in", "Restarting", "Owner invite", "Welcome"}
 ACTIVE = {"Owner": "overview", "System": "system", "Audit": "audit", "Customers": "customers", "Servers": "servers",

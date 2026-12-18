@@ -72,6 +72,11 @@ Every server runs on one of two bots:
     deleted. **🔑 My login** (`/account`, staff too): change your own password or make a new 2FA key (current password +
     2FA code). 2FA is required for every owner and staff login: a password login always needs the TOTP code, the only
     other way in is a passkey.
+  * **🚫 IP bans** (owner panel → Admin → IP bans, owners only; `ipbans.py`): a banned address or network (up to a /16
+    IPv4 or /32 IPv6, for good or for a while) can't open anything that comes in through the portal's listener – the
+    shop, the owner panel, every server's control panel and website, customers' own domains, the apps' API. The proxy
+    (`hostproxy.py`) checks it first, against both CF-Connecting-IP and the connection. Loopback can't be banned and
+    nobody can ban their own current address, so the owner panel on 127.0.0.1 stays the way back in.
   * **Reset RCON** (owner panel → server, also staff): clears the server's RCON IP/port/password and switches RCON
     off (`provisioning.reset_rcon`), then restarts it. The bot keeps running in Discord; the customer enters a fresh
     game server on the panel's **🚚 Migrate** page. Saved game servers are cleared too (`RCON_RESET_AT`).

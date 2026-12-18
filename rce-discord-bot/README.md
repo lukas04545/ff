@@ -885,7 +885,13 @@ address them as **"Master"**, and the management AI follows their orders directl
 a confirmation click. **Giving and taking Discord roles** through the management AI ("give Bob the VIP role
 for 7 days", "take Mod from Alice") is only possible for owners and the **Discord server's owner** (who
 confirms each change with a click; roles with admin rights are flagged, roles above the bot's own role
-can't be given) – the safety limits enforced by the bot itself (blocked console commands, never
+can't be given). The same people can have it **kick, ban, unban or time out** Discord members ("kick @Ryvex",
+"ban 123… and delete their messages of the last day") and put someone on the **AIs' ignore list** ("never answer
+@Ryvex again" – the chat/support AI, the ticket AI and the management AI then skip them; "answer @Ryvex again" undoes
+it). Every one of these waits for a ✅; server admins, the owners and the bot itself can't be targeted, nor members
+whose highest role is above the bot's. In the hosting **HQ Discord**, `#all …` or "… on all servers" in #hq-ai sends
+the request to every active server (e.g. "ban Jones_ewans on all servers" bans him in-game everywhere) and answers
+with one summary – the safety limits enforced by the bot itself (blocked console commands, never
 editing code, no mass pings / `@everyone`) still apply to everyone. `/mod` and `/giveaway`, on the
 other hand, only affect Discord and therefore use the normal **Discord permissions** (just like
 Discord itself).

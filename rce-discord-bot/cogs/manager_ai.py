@@ -96,6 +96,12 @@ How to work:
   current position, at another online player's position, or at coordinates x/y/z), resize_protection_zone,
   remove_protection_zone. Zones belong to the player's in-game team. Only give a custom size (radius) when the
   admin says a size – otherwise leave it out so the automatic team-size/VIP size is used.
+- Discord moderation (only offered to the bot owner, the Discord server's owner and the platform owner): discord_kick,
+  discord_ban (also by user ID), discord_unban, discord_timeout; "never answer X again" = ai_ignore_user (the chat,
+  ticket and management AIs skip them; ai_unignore_user undoes it). Each waits for the admin's ✅. Server admins,
+  the owners and the bot itself can't be targeted. A game ban is something else: banid on the game server.
+- "On all servers": you only manage this server. Do it here; in the HQ Discord the platform owner writes
+  "#all …" (or "… on all servers") in #hq-ai and HQ sends the request to every server.
 - Discord setup: list_discord_structure shows categories, channels and roles; create_role makes a role (never
   with permissions), create_channel makes a text/voice channel or category (access everyone / read_only / staff).
   The bot's own channels (status, events, chat, logs, tickets) are settings – after creating one, set its id in
@@ -346,6 +352,33 @@ ROLE_TOOLS = [
          "role": {"type": "string", "description": "Role name, mention or ID"},
          "why": {"type": "string", "description": "Short reason"}}, ["member", "role"]),
 ]
+# Discord moderation and the AIs' ignore list: the same people as the role tools (bot owner, the Discord server's
+# owner, the platform owner from HQ / the owner panel); every one waits for a ✅
+MOD_TOOLS = [
+    _fn("discord_kick", "Kicks a member from this Discord server (they can join again with an invite).",
+        {"member": {"type": "string", "description": "Mention, ID or name of the member"},
+         "why": {"type": "string", "description": "Reason (goes to Discord's audit log)"}}, ["member"]),
+    _fn("discord_ban", "Bans someone from this Discord server (also works with a user ID of someone who isn't on "
+                       "it). Optionally deletes their messages of the last days.",
+        {"member": {"type": "string", "description": "Mention, ID or name"},
+         "delete_days": {"type": "integer", "description": "Delete their messages of the last 0-7 days (default 0)"},
+         "why": {"type": "string", "description": "Reason (goes to Discord's audit log)"}}, ["member"]),
+    _fn("discord_unban", "Lifts a Discord ban (user ID or the banned name).",
+        {"user": {"type": "string", "description": "User ID, mention or name of the banned user"},
+         "why": {"type": "string"}}, ["user"]),
+    _fn("discord_timeout", "Times a member out (they can't write or talk) for some minutes – 0 lifts a timeout.",
+        {"member": {"type": "string", "description": "Mention, ID or name"},
+         "minutes": {"type": "integer", "description": "1 to 40320 (28 days); 0 = lift the timeout"},
+         "why": {"type": "string"}}, ["member", "minutes"]),
+    _fn("ai_ignore_user", "The bot's AIs (chat/support AI, ticket AI, management AI) never answer this member again "
+                          "– until ai_unignore_user. For \"never answer X again\".",
+        {"member": {"type": "string", "description": "Mention, ID or name"},
+         "why": {"type": "string"}}, ["member"]),
+    _fn("ai_unignore_user", "The AIs answer this member again.",
+        {"member": {"type": "string", "description": "Mention, ID or name (or the ID from ai_ignored_users)"}},
+        ["member"]),
+    _fn("ai_ignored_users", "Who the AIs ignore."),
+]
 MAX_DISCORD_CREATES = 25                     # per request
 CONSOLE_TOOL = _fn("run_console_command", "Runs a Rust console command on the server. Admin must confirm.",
                    {"command": {"type": "string"}, "why": {"type": "string", "description": "Short reason"}},
@@ -372,7 +405,8 @@ WEB_TOOLS = [
          "why": {"type": "string", "description": "Short reason, shown to the admin"}}, ["method", "path"]),
 ]
 CONFIRM_TOOLS = {"reset_autokit_claims", "delete_custom_kit", "give_kit_to_everyone", "run_console_command",
-                 "give_role", "remove_role",
+                 "give_role", "remove_role", "discord_kick", "discord_ban", "discord_unban", "discord_timeout",
+                 "ai_ignore_user",
                  "run_console_loop"}
 
 
@@ -689,6 +723,133 @@ class ManagerAI(commands.Cog):
         self._audit(who, done.replace("🏷️ ", ""))
         return {"ok": True, "did": done, "member": f"<@{member.id}>", "role": role.name}
 
+    async def _mod_tool(self, name: str, args: dict, message, who: str) -> dict:
+        """Kick / ban / unban / timeout on Discord and the AIs' ignore list – role masters only, each after a ✅."""
+        import datetime
+
+        from permcheck import explain_forbidden, main_guild
+        from support import ai_ignore
+        guild = getattr(message, "guild", None) or main_guild(self.bot)
+        author = getattr(message, "author", None)
+        if guild is None:
+            return {"ok": False, "error": "The bot isn't in the Discord server yet."}
+        if author is None or not self.role_master(author, guild):
+            return {"ok": False, "error": "Only the bot owner and the Discord server's owner can do this."}
+        why = str(args.get("why") or "").strip()[:200]
+        reason = f"Management AI for {author}" + (f": {why}" if why else "")
+
+        if name == "ai_ignored_users":
+            users = ai_ignore.all_ignored(self.bot)
+            return {"ok": True, "count": len(users), "users": [
+                {"id": k, "name": v.get("name"), "why": v.get("why"), "by": v.get("by")} for k, v in users.items()]}
+        if name == "ai_unignore_user":
+            raw = str(args.get("member") or "")
+            digits = re.search(r"\d{15,21}", raw)
+            uid = digits.group(0) if digits else next(
+                (k for k, v in ai_ignore.all_ignored(self.bot).items()
+                 if str(v.get("name", "")).lower() == raw.strip().lstrip("@").lower()), None)
+            if uid is None or not ai_ignore.remove(self.bot, uid):
+                return {"ok": False, "error": "That member isn't on the ignore list (ai_ignored_users shows it)."}
+            done = f"🔈 the AIs answer <@{uid}> again"
+            self._audit(who, f"AI ignore list: removed {uid}")
+            return {"ok": True, "did": done}
+
+        if name == "discord_unban":
+            raw = str(args.get("user") or "").strip()
+            digits = re.search(r"\d{15,21}", raw)
+            target = None
+            try:
+                async for entry in guild.bans(limit=1000):
+                    u = entry.user
+                    if (digits and u.id == int(digits.group(0))) or raw.lstrip("@").lower() in (
+                            u.name.lower(), str(getattr(u, "global_name", "") or "").lower()):
+                        target = u
+                        break
+            except discord.Forbidden as exc:
+                return {"ok": False, "error": explain_forbidden(exc, self.bot)}
+            except discord.HTTPException as exc:
+                return {"ok": False, "error": f"Discord error: {exc}"}
+            if target is None:
+                return {"ok": False, "error": "Nobody with that name or ID is banned here."}
+            if not await self.confirm(message, f"Lift the Discord ban of **{safe_md(target.name)}**?"):
+                return {"ok": False, "error": "Not confirmed by the admin."}
+            try:
+                await guild.unban(target, reason=reason[:500])
+            except discord.HTTPException as exc:
+                return {"ok": False, "error": f"Discord error: {exc}"}
+            done = f"✅ Discord ban of {target.name} lifted"
+            self._audit(who, done[2:])
+            return {"ok": True, "did": done}
+
+        raw = str(args.get("member") or "")
+        member = await self._find_member(guild, raw)
+        user = member
+        if member is None:
+            digits = re.search(r"\d{15,21}", raw)
+            if name in ("discord_ban", "ai_ignore_user") and digits:     # someone who isn't on the server (any more)
+                user = discord.Object(id=int(digits.group(0)))
+            else:
+                return {"ok": False, "error": "Member not found – use their mention or ID (find_member helps)."}
+        uid = user.id
+        label = safe_md(getattr(member, "display_name", None) or f"user {uid}")
+        me = getattr(guild, "me", None)
+        # never against the owners, the bot itself, the asker or the server's admins
+        if uid == getattr(guild, "owner_id", None) or is_owner(self.bot, SimpleNamespace(id=uid)):
+            return {"ok": False, "error": "That's the server's or the bot's owner – not possible."}
+        if self.bot.user is not None and uid == self.bot.user.id:
+            return {"ok": False, "error": "That's the bot itself."}
+        if uid == getattr(author, "id", None):
+            return {"ok": False, "error": "You can't do that to yourself."}
+        if member is not None and name != "ai_ignore_user":
+            perms = getattr(member, "guild_permissions", None)
+            if perms is not None and (perms.administrator or perms.manage_guild):
+                return {"ok": False, "error": f"{label} is an admin of this Discord server – do that by hand."}
+            if me is not None and getattr(member, "top_role", None) is not None and member.top_role >= me.top_role:
+                return {"ok": False, "error": f"{label}'s highest role is above the bot's – the bot can't do that."}
+
+        if name == "ai_ignore_user":
+            if not await self.confirm(message, f"Make the bot's AIs never answer **{label}** again?"):
+                return {"ok": False, "error": "Not confirmed by the admin."}
+            ai_ignore.add(self.bot, uid, getattr(member, "name", None) or str(uid), why, by=str(author))
+            done = f"🔇 the AIs ignore {getattr(member, 'display_name', uid)}"
+            self._audit(who, f"AI ignore list: added {uid}" + (f" ({why})" if why else ""))
+            return {"ok": True, "did": done, "member": f"<@{uid}>"}
+
+        if name == "discord_timeout":
+            minutes = max(0, min(int(args.get("minutes") or 0), 40320))
+            if member is None:
+                return {"ok": False, "error": "Only members on the server can be timed out."}
+            what = (f"Time out **{label}** for {format_duration(minutes * 60)}" if minutes
+                    else f"Lift the timeout of **{label}**")
+        elif name == "discord_kick":
+            if member is None:
+                return {"ok": False, "error": "That member isn't on the server."}
+            what = f"Kick **{label}** from the Discord server"
+        else:
+            days = max(0, min(int(args.get("delete_days") or 0), 7))
+            what = (f"Ban **{label}** from the Discord server"
+                    + (f" and delete their messages of the last {days} day(s)" if days else ""))
+        if not await self.confirm(message, what + (f" ({safe_md(why)})" if why else "") + "?"):
+            return {"ok": False, "error": "Not confirmed by the admin."}
+        try:
+            if name == "discord_timeout":
+                until = discord.utils.utcnow() + datetime.timedelta(minutes=minutes) if minutes else None
+                await member.timeout(until, reason=reason[:500])
+                done = (f"⏳ {member.display_name} timed out for {format_duration(minutes * 60)}" if minutes
+                        else f"⏳ timeout of {member.display_name} lifted")
+            elif name == "discord_kick":
+                await guild.kick(member, reason=reason[:500])
+                done = f"👢 {member.display_name} kicked from Discord"
+            else:
+                await guild.ban(user, reason=reason[:500], delete_message_seconds=days * 86400)
+                done = f"🔨 {getattr(member, 'display_name', uid)} banned from Discord"
+        except discord.Forbidden as exc:
+            return {"ok": False, "error": explain_forbidden(exc, self.bot)}
+        except discord.HTTPException as exc:
+            return {"ok": False, "error": f"Discord error: {exc}"}
+        self._audit(who, done[2:] + (f" ({why})" if why else ""))
+        return {"ok": True, "did": done, "member": f"<@{uid}>"}
+
     @staticmethod
     async def _find_member(guild, text: str):
         text = text.strip()
@@ -819,12 +980,13 @@ class ManagerAI(commands.Cog):
     def tools(self, user=None) -> list[dict]:
         return (TOOLS + DISCORD_TOOLS + ([CONSOLE_TOOL, *LOOP_TOOLS] if getattr(self.bot.config, "manager_ai_console", True) else [])
                 + (WEB_TOOLS if self._web() is not None else [])
-                + (ROLE_TOOLS if user is not None and self.role_master(user) else [])
+                + (ROLE_TOOLS + MOD_TOOLS if user is not None and self.role_master(user) else [])
                 + (FILE_TOOLS if getattr(user, "files", None) else []))
 
     def role_master(self, user, guild=None) -> bool:
-        """May give/take roles through the AI: the bot owner, or the owner of the Discord server."""
-        if is_owner(self.bot, user):
+        """May give/take roles (and kick/ban, the ignore list) through the AI: the bot owner, the owner of the Discord
+        server, or the platform owner (HQ / the owner panel – risky actions there still need "allow risky")."""
+        if is_owner(self.bot, user) or isinstance(user, _Owner):
             return True
         from permcheck import main_guild
         guild = guild or getattr(user, "guild", None) or main_guild(self.bot)
@@ -873,6 +1035,9 @@ class ManagerAI(commands.Cog):
             return
         if not (is_admin(self.bot, message.author) or self.role_master(message.author, message.guild)):
             return                                   # staff only: everyone else is ignored
+        from support import ai_ignore
+        if ai_ignore.is_ignored(self.bot, message.author.id) and not is_owner(self.bot, message.author):
+            return                                   # on the AI's ignore list
         if self.ai is None:
             await message.reply("🧠 The management AI needs the DeepSeek API key (Settings → Tickets/AI).",
                                 mention_author=False)
@@ -1528,6 +1693,9 @@ class ManagerAI(commands.Cog):
 
         if name in ("give_role", "remove_role"):
             return await self._role_tool(name, args, message, who)
+
+        if name in {t["function"]["name"] for t in MOD_TOOLS}:
+            return await self._mod_tool(name, args, message, who)
 
         if name == "find_member":
             guild = message.guild

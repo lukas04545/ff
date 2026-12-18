@@ -6,7 +6,8 @@ The shared bot of every server (or, with CP_HQ_BOT_TOKEN, a bot of its own) buil
                     servers), HQ Viewer (reads everything, can't change anything) – created by the bot
   🛠 RCE HQ          (private category)
     #hq-overview     numbers, update status, [Check for updates] [Install update for ALL servers]
-    #hq-ai           the management AI for any server: "#12 list the emote binds"
+    #hq-ai           the management AI for any server: "#12 list the emote binds"; "#all …" or "… on all servers"
+                     sends it to every active server (each one's own AI does it there) and answers with one summary
     #hq-alerts       new customers/servers, crashes, bots offline, RCON lost, late payments
     #hq-audit        every action from the portal, the owner panel and here (HQ Admin only)
     #hq-staff        give or take the HQ roles with a user picker (HQ Admin only)
@@ -69,6 +70,12 @@ CHANNELS = {
 }
 CUSTOMER_ACCESS = {"viewer": "read", "support": "write", "admin": "write"}
 SERVER_PREFIX = re.compile(r"^\s*#(\d+)[\s:,-]+(.*)$", re.S)
+# "#all ban Jones" or "ban Jones on all servers" -> the request goes to every (active) server, one after the other
+ALL_SERVERS = re.compile(r"^\s*#all\b[\s:,-]*|\s*\b(?:on|to|across|for|in)\s+(?:all|every)(?:\s+(?:of\s+)?(?:the|my|our))?"
+                         r"\s+servers?\b", re.I)
+EVERY_SERVER_NOTE = ("[Sent from HQ to every server, one after the other – do it on THIS server; the others get the "
+                     "same request.]\n")
+MAX_ALL_SERVERS = 60
 COLORS = {"ok": 0x2ECC71, "warn": 0xF39C12, "bad": 0xE74C3C, "info": 0xF7931E}
 
 
@@ -715,6 +722,10 @@ class HQ:
             return
         if not (message.content or "").strip():
             return
+        if ALL_SERVERS.search(message.content or ""):
+            await self._ask_all(message.channel, message.author, message.content or "", allow_risky=False,
+                                reply_to=message)
+            return
         sid, text, problem = self._pick_server(message.channel.id, message.content or "")
         if problem:
             await message.reply(problem, mention_author=False)
@@ -757,10 +768,68 @@ class HQ:
             else:
                 await channel.send(part, **({"view": view} if last and view else {}))
 
+    def _all_servers(self, channel_id: int) -> list[int]:
+        """Every active server – in a customer's channel only theirs."""
+        cid = self.channel_customer(channel_id)
+        rows = self.db.q("SELECT id FROM servers WHERE status = 'active'" + (" AND customer_id = ?" if cid else "")
+                         + " ORDER BY id", (cid,) if cid else ())
+        return [r["id"] for r in rows][:MAX_ALL_SERVERS]
+
+    async def _ask_all(self, channel, user, raw: str, *, allow_risky: bool, reply_to=None, only=None) -> None:
+        """One request on every server: each server's own management AI does it there; one summary comes back."""
+        text = ALL_SERVERS.sub(" ", raw).strip()
+        sids = only or self._all_servers(channel.id)
+        if not text or not sids:
+            msg = "What should every server do?" if not text else "There's no active server."
+            await (reply_to.reply(msg, mention_author=False) if reply_to else channel.send(msg))
+            return
+        lines, refused_sids = [], []
+        async with channel.typing():
+            for sid in sids:
+                out = await manage_ai.ask(self.db, self.box, sid, EVERY_SERVER_NOTE + text, [],
+                                          allow_risky=allow_risky)
+                done = out.get("done") or []
+                refused = [a for a in out.get("asked") or [] if str(a).startswith("✖️")]
+                if refused:
+                    refused_sids.append(sid)
+                if not out.get("ok", True) and not done:
+                    state = f"⚠️ {out.get('error') or out.get('answer') or 'no answer'}"
+                else:
+                    state = ("✅ " + " · ".join(done)) if done else (out.get("answer") or "no changes")
+                    if refused:
+                        state += " – not done (risky): " + " · ".join(refused)
+                lines.append(f"**#{sid}** {' '.join(str(state).split())[:300]}")
+                self.db.audit(f"discord:{user.id}", "manager_ai.request", server_id=sid,
+                              detail=f"[all servers]{' [risky allowed]' if allow_risky else ''} {text[:200]} → "
+                                     f"{', '.join(done) or 'no changes'}")
+        body = f"🌐 **Every server ({len(sids)}):** {text[:200]}\n" + "\n".join(lines)
+        view = None
+        if refused_sids and not allow_risky:
+            token = secrets.token_hex(6)
+            self.retries[token] = (channel.id, tuple(refused_sids), text)
+            view = discord.ui.View(timeout=None)
+            view.add_item(discord.ui.Button(label=f"Allow risky actions and run again on {len(refused_sids)} server(s)",
+                                            custom_id=f"hq:ai:{token}", style=discord.ButtonStyle.danger, emoji="⚠️"))
+            view.stop()
+        parts = _chunks(body)
+        for i, part in enumerate(parts):
+            last = i == len(parts) - 1
+            kw = {"view": view} if last and view else {}
+            if i == 0 and reply_to is not None:
+                await reply_to.reply(part, mention_author=False, **kw)
+            else:
+                await channel.send(part, **kw)
+
     async def _retry_ai(self, interaction, token: str) -> None:
         job = self.retries.pop(token, None)
         if job is None or job[0] != interaction.channel.id:
             await interaction.response.send_message("That request is too old – ask again.", ephemeral=True)
+            return
+        if isinstance(job[1], tuple):                              # an "every server" request
+            await interaction.response.send_message(f"⚠️ Running it again on {len(job[1])} server(s) with risky "
+                                                    "actions allowed …")
+            await self._ask_all(interaction.channel, interaction.user, "#all " + job[2], allow_risky=True,
+                                only=list(job[1]))
             return
         await interaction.response.send_message(f"⚠️ Running #{job[1]} again with risky actions allowed …")
         hist = self.history.get((job[0], job[1]), [])

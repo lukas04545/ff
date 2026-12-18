@@ -26,7 +26,7 @@ from typing import Awaitable, Callable
 
 from aiohttp import web
 
-from urllib.parse import quote_plus
+from urllib.parse import quote, quote_plus
 
 from control_plane import (actions, billing, features, hostproxy, manage_ai, owner_ui, plans, provisioning, shop_ui,
                            slots, updates, websettings)
@@ -2250,6 +2250,68 @@ link – it works once, for 48 hours (shown only now):</p><pre style="white-spac
 link – it works once, for 48 hours (shown only now). Until they use it, their current login keeps working:</p>
 <pre style="white-space:pre-wrap;user-select:all">{esc(link)}</pre></div>""")
 
+    def ipbans_page(request, msg: str = "") -> web.Response:
+        from control_plane import ipbans
+        bans = sorted(ipbans.all_bans(db).items(), key=lambda kv: -kv[1].get("at", 0))
+        rows = "".join(
+            f"<tr><td><code>{esc(k)}</code></td><td>{esc(v.get('why') or '–')}</td><td class=muted>"
+            f"{esc(v.get('by', ''))}, {time.strftime('%Y-%m-%d %H:%M', time.gmtime(v.get('at', 0)))} UTC</td><td>"
+            + (f"until {time.strftime('%Y-%m-%d %H:%M', time.gmtime(v['until']))} UTC" if v.get("until") else "for good")
+            + "</td><td>" + button(request, "/ipbans/remove?target=" + quote(k, safe=""), "Lift", danger=True)
+            + "</td></tr>" for k, v in bans)
+        recent = db.q("SELECT at, actor, detail FROM audit_log WHERE action IN ('owner.login_failed', 'owner.login') "
+                      "ORDER BY id DESC LIMIT 8")
+        hint = "".join(f"<li><code>{esc(r['detail'] or '')}</code> <span class=muted>– {esc(r['actor'])}, "
+                       f"{time.strftime('%Y-%m-%d %H:%M', time.gmtime(r['at']))} UTC</span></li>" for r in recent)
+        return page("IP bans", f"""<div class=kicker>ADMIN</div><h1>🚫 IP bans</h1>{msg}
+<p class=muted>A banned address can't open <b>anything</b> of the platform: the shop, this owner panel, every server's
+control panel and player website, customers' own domains and the apps. It gets "Access blocked". The owner panel on
+127.0.0.1 (on the server itself) always stays open – your way back in if you ever lock yourself out.</p>
+<div class=card><h2>➕ Ban an address</h2><form method=post action={P}/ipbans>{hidden(request)}<input name=target
+required placeholder="1.2.3.4 or 1.2.3.0/24"> <input name=why placeholder="Reason (only you see it)"> <select
+name=minutes><option value=0>For good</option><option value=60>1 hour</option><option value=1440>1 day</option>
+<option value=10080>7 days</option><option value=43200>30 days</option></select> <button>Ban</button></form>
+<p class=muted>A single address, or a network up to /16 (IPv4) or /32 (IPv6). Your own current address
+(<code>{esc(_client_ip(request))}</code>) can't be banned.</p></div>
+<div class=card><h2>Banned ({len(bans)})</h2>{f'<table>{rows}</table>' if rows else '<p class=muted>Nobody.</p>'}</div>
+{f'<div class=card><h2>Recent owner-panel logins</h2><ul>{hint}</ul></div>' if hint else ''}""")
+
+    async def ipbans_get(request):
+        owner(request)
+        return ipbans_page(request)
+
+    async def ipbans_add(request):
+        from control_plane import ipbans
+        who = owner(request)
+        data = await sess.form(request)
+        target = str(data.get("target") or "").strip()
+        try:
+            key = ipbans.normalize(target)
+            import ipaddress
+            mine = ipaddress.ip_address(_client_ip(request))
+            if mine in ipaddress.ip_network(key, strict=False):
+                return ipbans_page(request, "<p class=err>That's your own address – you'd lock yourself out.</p>")
+        except ValueError as exc:
+            return ipbans_page(request, f"<p class=err>{esc(str(exc))}</p>")
+        try:
+            minutes = max(0, min(int(data.get("minutes") or 0), 525_600))
+        except ValueError:
+            minutes = 0
+        key = ipbans.add(db, key, why=str(data.get("why") or ""), by=who, minutes=minutes)
+        db.audit(f"owner:{who}", "ip.ban", detail=f"{key}" + (f" for {minutes} min" if minutes else "")
+                 + (f" – {str(data.get('why') or '')[:100]}" if data.get("why") else ""))
+        return ipbans_page(request, f"<p class=ok>✅ <code>{esc(key)}</code> is banned from every website.</p>")
+
+    async def ipbans_remove(request):
+        from control_plane import ipbans
+        who = owner(request)
+        await sess.form(request)
+        target = request.query.get("target", "")
+        if ipbans.remove(db, target):
+            db.audit(f"owner:{who}", "ip.unban", detail=target[:60])
+            return ipbans_page(request, f"<p class=ok>✅ <code>{esc(target)}</code> can open the websites again.</p>")
+        return ipbans_page(request)
+
     def account_page(request, who: str, msg: str = "") -> web.Response:
         pw = f"minlength={MIN_OWNER_PASSWORD} required autocomplete=new-password"
         return page("My login", f"""<p><a href={P}/>← owner panel</a></p><h1>🔑 My login – {esc(who)}</h1>{msg}
@@ -2542,6 +2604,8 @@ suggested it gets a notice in the channel within a minute.</p><p>{tabs}</p>
                     web.post(r"/owners/{name:[A-Za-z0-9_.-]{3,32}}/remove", owner_remove),
                     web.post(r"/owners/{name:[A-Za-z0-9_.-]{3,32}}/password", owner_set_password),
                     web.post(r"/owners/{name:[A-Za-z0-9_.-]{3,32}}/reset", owner_reset_link),
+                    web.get("/ipbans", ipbans_get), web.post("/ipbans", ipbans_add),
+                    web.post("/ipbans/remove", ipbans_remove),
                     web.get("/account", account_get), web.post("/account/password", account_password),
                     web.post("/account/2fa", account_2fa),
                     web.get("/invite/{token}", invite_page), web.post("/invite/{token}", invite_use),
