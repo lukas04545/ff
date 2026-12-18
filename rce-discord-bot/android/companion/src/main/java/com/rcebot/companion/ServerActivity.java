@@ -325,6 +325,27 @@ public class ServerActivity extends Activity {
         }
         screen.content.addView(info);
 
+        JSONArray streams = acc.optJSONArray("streams");         // the server's streamers who are live right now
+        if (streams != null && streams.length() > 0) {
+            LinearLayout live = section("🔴 Live now");
+            for (int i = 0; i < streams.length(); i++) {
+                final JSONObject l = streams.optJSONObject(i);
+                if (i > 0) live.addView(Ui.divider(this));
+                String sub = l.optString("platform").toUpperCase(java.util.Locale.ROOT)
+                        + (l.isNull("viewers") ? "" : "  ·  " + l.optInt("viewers") + " watching")
+                        + (l.optString("title").isEmpty() ? "" : "\n" + l.optString("title"));
+                LinearLayout row = Ui.item(this, l.optString("name"), sub, Ui.pill(this, "Watch", Ui.BAD));
+                row.setOnClickListener(v -> {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(l.optString("url"))));
+                    } catch (android.content.ActivityNotFoundException ignored) {
+                    }
+                });
+                live.addView(row);
+            }
+            screen.content.addView(live);
+        }
+
         LinearLayout me = section("You");
         String player = acc.isNull("player") ? "" : acc.optString("player");
         if (player.isEmpty()) {

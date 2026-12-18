@@ -515,6 +515,14 @@ class Companion(Plugin):
             out["raid"] = {"dm": raid.data.get(f"sub:{user_id}") is not None, "rf": raid.rf_of(user_id),
                            "rf_team": raid._team(user_id)[0] is not None, "rf_on": bool(raid.setting("rf")),
                            "last": [a for a in self.data.get(f"feed:{user_id}", []) if a["kind"] == "raid"][-3:]}
+        streams = self.plugin("streamers")
+        if streams is not None:
+            try:
+                out["streams"] = [{"name": info.name or st.channel, "platform": st.platform, "url": st.url,
+                                   "title": info.title[:150], "viewers": info.viewers, "game": info.game[:80]}
+                                  for st, info in streams.site_data()["live"][:10]]
+            except Exception:                               # never breaks the overview
+                self.log.exception("Companion: live streams failed")
         protection = self.plugin("offline_protection")
         if protection is not None and player:
             try:

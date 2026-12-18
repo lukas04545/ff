@@ -549,6 +549,7 @@ class WebInterface:
         r.add_post("/api/ai-chat", self.ai_chat_send)
         r.add_post("/api/ai-chat/confirm", self.ai_chat_confirm)
         r.add_post("/api/ai-chat/clear", self.ai_chat_clear)
+        r.add_post("/api/ai-chat/rename", self.ai_chat_rename)
         r.add_get("/api/status", self.status)
         r.add_get("/api/settings", self.get_settings)
         r.add_put("/api/settings", self.put_settings)
@@ -2817,25 +2818,37 @@ autocomplete=new-password></label><button>Save and sign in</button></form>""")
         return request["user"]
 
     async def ai_chat_state(self, request: web.Request) -> web.Response:
-        return web.json_response(self.ai_chat.state(self._chat_user(request)), headers={"Cache-Control": "no-store"})
+        return web.json_response(self.ai_chat.state(self._chat_user(request), request.query.get("chat")),
+                                 headers={"Cache-Control": "no-store"})
 
     async def ai_chat_send(self, request: web.Request) -> web.Response:
         user = self._chat_user(request)
         data = await self._json(request)
-        error = self.ai_chat.send(user, str(data.get("message") or ""), data.get("files"))
-        if error:
-            raise ApiError(error, 400)
-        return web.json_response({"ok": True, **self.ai_chat.state(user)})
+        chat = self.ai_chat.send(user, str(data.get("message") or ""), data.get("files"), data.get("chat") or None)
+        if isinstance(chat, str):
+            raise ApiError(chat, 400)
+        return web.json_response({"ok": True, **self.ai_chat.state(user, chat.id)})
 
     async def ai_chat_confirm(self, request: web.Request) -> web.Response:
         user = self._chat_user(request)
         data = await self._json(request)
-        if not self.ai_chat.decide(user, data.get("id"), bool(data.get("ok"))):
+        if not self.ai_chat.decide(user, data.get("id"), bool(data.get("ok")), data.get("chat") or None):
             raise ApiError("This action isn't waiting any more (2 minutes are over?).", 409)
         return web.json_response({"ok": True})
 
     async def ai_chat_clear(self, request: web.Request) -> web.Response:
-        self.ai_chat.clear(self._chat_user(request))
+        """Deletes one chat ({"chat": id}) – or, without one, every chat that isn't working right now."""
+        user = self._chat_user(request)
+        data = await self._json(request) if request.can_read_body else {}
+        if not self.ai_chat.clear(user, data.get("chat") or None):
+            raise ApiError("This chat can't be deleted while the AI is still working in it.", 409)
+        return web.json_response({"ok": True})
+
+    async def ai_chat_rename(self, request: web.Request) -> web.Response:
+        user = self._chat_user(request)
+        data = await self._json(request)
+        if not self.ai_chat.rename(user, data.get("chat"), str(data.get("title") or "")):
+            raise ApiError("Give the chat a name.", 400)
         return web.json_response({"ok": True})
 
     @staticmethod
@@ -3491,6 +3504,8 @@ autocomplete=new-password></label><button>Save and sign in</button></form>""")
             } if info else None,
             "players": players,
             "allow_raw_rcon": cfg.allow_raw_rcon,
+            # the 🧠 Management AI chat – for the app's shortcut (panel owners only, where it's switched on)
+            "ai_chat": request.get("role") == "owner" and request.get("user") != AI_USER and self.ai_chat.available(),
             "tickets_enabled": bool(cfg.ticket_category_id),
             "open_tickets": len(bot.db.tickets(status="open")),
         })

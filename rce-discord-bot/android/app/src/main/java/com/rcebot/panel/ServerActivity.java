@@ -322,6 +322,13 @@ public class ServerActivity extends Activity {
         say.addView(row);
         screen.content.addView(say);
 
+        if (status.optBoolean("ai_chat")) {                     // the 🧠 chat lives in the panel (several chats, 📎 files)
+            TextView ai = Ui.button(this, "🧠 Ask the Management AI", Ui.PRIMARY);
+            ai.setLayoutParams(Ui.lp(this, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 10));
+            ai.setOnClickListener(v -> fullPanel("#ai"));
+            screen.content.addView(ai);
+        }
+
         TextView full = Ui.button(this, "All settings, kits and shop – full panel", Ui.GHOST);
         full.setLayoutParams(Ui.lp(this, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 0, 0));
         full.setOnClickListener(v -> fullPanel());
@@ -465,16 +472,21 @@ public class ServerActivity extends Activity {
 
     /** The whole web panel for everything this screen doesn't have. */
     private void fullPanel() {
+        fullPanel("");
+    }
+
+    /** The full panel on one of its pages, e.g. "#ai" for the 🧠 Management AI chat. */
+    private void fullPanel(final String page) {
         final String title = screen.title.getText().toString();
         if (!hosted) {
-            WebActivity.open(this, title, account.optString("url") + "/");
+            WebActivity.open(this, title, account.optString("url") + "/" + page);
             return;
         }
         new Thread(() -> {
             try {
                 final JSONObject out = Http.call("POST", account.optString("url") + "/app/api/servers/" + sid + "/panel",
                         account.optString("token"), null);
-                ui.post(() -> WebActivity.open(this, title, out.optString("url")));
+                ui.post(() -> WebActivity.open(this, title, out.optString("url") + page));
             } catch (final Http.Failure f) {
                 ui.post(() -> Ui.message(this, f.getMessage()));
             }
@@ -484,11 +496,14 @@ public class ServerActivity extends Activity {
     private void menu(View anchor) {
         PopupMenu m = new PopupMenu(this, anchor);
         m.getMenu().add(0, 1, 0, "Open the full panel");
+        if (status != null && status.optBoolean("ai_chat")) m.getMenu().add(0, 4, 0, "🧠 Management AI chat");
         m.getMenu().add(0, 2, 1, "Restart the bot");
         if (!hosted) m.getMenu().add(0, 3, 2, "Log out of this panel");
         m.setOnMenuItemClickListener(item -> {
             if (item.getItemId() == 1) {
                 fullPanel();
+            } else if (item.getItemId() == 4) {
+                fullPanel("#ai");
             } else if (item.getItemId() == 2) {
                 new AlertDialog.Builder(this).setTitle("Restart the bot?")
                         .setMessage("It is offline for a few seconds. The game server keeps running.")
