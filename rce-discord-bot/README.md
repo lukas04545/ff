@@ -1218,8 +1218,12 @@ and it does it with tools:
 **🧠 In the control panel too:** *Admin → 🧠 Management AI* is a chat window for the panel's **owners** (panel
 admins don't get it – the AI works with the panel's owner rights). Same tools and limits as on Discord: write what you
 want, its actions show up under the answer, and anything risky shows a card with **✅ Do it / ✖️ Cancel** that cancels
-itself after 2 minutes. Each panel account has its own conversation (the last 40 messages, **Clear the
-conversation**); the panel user is never treated as the bot owner. **📎 Attach files:** text files (up to 5 per message, 300 KB
+itself after 2 minutes. **Several chats, like ChatGPT or Claude:** a list on the left (**☰ Chats** on a phone) with
+**＋ New chat**, switching, ✏️ rename and 🗑️ delete; each chat is named after its first message, keeps its last 40
+messages and survives a bot restart (up to 30 chats per panel account, kept in the bot's database; up to 3 can work at
+the same time). Each panel account has its own chats; the panel user is never treated as the bot owner. In the
+**RCE Panel app** the server screen has a **🧠 Ask the Management AI** button (also in its ⋮ menu) that opens this
+page – 📎 files can be picked there too, several at once. **📎 Attach files:** text files (up to 5 per message, 300 KB
 each – kit lists, configs, logs …) and pictures (up to 3, shrunk to 1280 px; only used when the AI model can look at
 pictures). A file of `kit add "kit" "item" amount condition container` lines (like an export of your in-game kits)
 is imported **in one go**: the AI checks every item, skips kits that already exist (unless you say to add to them),

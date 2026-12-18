@@ -1049,12 +1049,20 @@ views.account = async (main) => {
 // ------------------------------------------------------------------ 🧠 Management AI chat
 
 views.ai = async (main) => {
+  // Several chats, like ChatGPT or Claude: a list on the side, ＋ New chat, rename, delete.
   const log = h("div", { class: "aichat-log", "aria-live": "polite" });
   const input = h("textarea", { rows: 2, maxlength: 3000, placeholder: "What should it do? e.g. \"make a kit Starter with a stone pickaxe and 500 wood\"" });
   const send = h("button", { class: "primary", type: "submit", text: "Send" });
-  const clear = h("button", { class: "ghost small", type: "button", text: "Clear the conversation" });
   const note = h("p", { class: "muted small" });
+  const list = h("nav", { class: "aichat-list" });
+  const side = h("aside", { class: "aichat-side" });
+  const heading = h("h2", { class: "aichat-title" });
+  const toggle = h("button", { class: "ghost small aichat-toggle", type: "button", text: "☰ Chats", onclick: () => side.classList.toggle("open") });
   let last = "", poll = null, attached = [];
+  let current = null;
+  try { current = localStorage.getItem("aichat-current") || null; } catch { /* private window */ }
+  const remember = (id) => { current = id || null; try { current ? localStorage.setItem("aichat-current", current) : localStorage.removeItem("aichat-current"); } catch { /* ignore */ } };
+  const q = () => "/api/ai-chat" + (current ? "?chat=" + encodeURIComponent(current) : "");
   // 📎 text files (e.g. a list of kit add commands) and pictures – sent with the next message only
   const picker = h("input", { type: "file", multiple: true, hidden: true,
     accept: ".txt,.cfg,.ini,.json,.csv,.md,.log,.yml,.yaml,.lua,.cs,image/png,image/jpeg,image/webp,image/gif" });
@@ -1093,13 +1101,38 @@ views.ai = async (main) => {
     h("div", { class: "aichat-text", text }),
     (done || []).length ? h("ul", { class: "aichat-done" }, done.map((d) => h("li", { text: d }))) : null);
   const decide = async (id, ok) => {
-    await act(() => api("/api/ai-chat/confirm", { method: "POST", body: { id, ok } })).catch(() => null);
+    await act(() => api("/api/ai-chat/confirm", { method: "POST", body: { id, ok, chat: current } })).catch(() => null);
     refresh();
   };
+  const open = (id) => { remember(id); last = ""; side.classList.remove("open"); refresh(); input.focus(); };
+  const rename = async (c) => {
+    const title = prompt("Name of this chat", c.title);
+    if (!title || !title.trim()) return;
+    await act(() => api("/api/ai-chat/rename", { method: "POST", body: { chat: c.id, title } })).catch(() => null);
+    last = ""; refresh();
+  };
+  const remove = async (c) => {
+    if (!confirm(`Delete the chat "${c.title}"?`)) return;
+    const ok = await act(() => api("/api/ai-chat/clear", { method: "POST", body: { chat: c.id } })).catch(() => null);
+    if (ok && c.id === current) remember(null);
+    last = ""; refresh();
+  };
+  const renderList = (st) => {
+    list.replaceChildren(...st.chats.map((c) => h("div", { class: "aichat-item" + (c.id === st.chat ? " active" : "") },
+      h("button", { type: "button", class: "aichat-open", title: c.title, onclick: () => open(c.id) },
+        h("span", { class: "aichat-name", text: c.title }),
+        c.waiting ? h("span", { class: "aichat-badge", text: "✅?" }) : c.running ? h("span", { class: "aichat-badge", text: "…" }) : null),
+      h("button", { type: "button", class: "icon-btn", title: "Rename", text: "✏️", onclick: () => rename(c) }),
+      h("button", { type: "button", class: "icon-btn", title: "Delete", text: "🗑️", disabled: c.running, onclick: () => remove(c) }))));
+    if (!st.chats.length) list.append(h("p", { class: "muted small", text: "No chats yet." }));
+  };
   const render = (st) => {
-    const key = JSON.stringify([st.history, st.running, st.pending]);
+    if (current && !st.chat) remember(null);                // deleted elsewhere / gone
+    const key = JSON.stringify([st.chat, st.chats, st.history, st.running, st.pending, st.available]);
     if (key === last) return;
     last = key;
+    renderList(st);
+    heading.textContent = st.chat ? st.title : "New chat";
     log.replaceChildren(...st.history.map((m) => line(m.role, m.content, m.done)));
     if (!st.history.length) log.append(h("p", { class: "muted", text: "Ask something, e.g. \"list the emote binds\" or \"give Bob the Starter kit\". Risky actions (console commands, deleting, a kit for everyone …) wait for your ✅." }));
     if (st.pending) {
@@ -1114,22 +1147,27 @@ views.ai = async (main) => {
     input.disabled = !st.available;
     note.textContent = st.available ? "" : st.why_not;
     log.scrollTop = log.scrollHeight;
-    clearTimeout(poll);
-    if (st.running && location.hash === "#ai") poll = setTimeout(refresh, 1200);
   };
-  const refresh = async () => { const st = await api("/api/ai-chat").catch(() => null); if (st) render(st); };
+  const refresh = async () => {
+    clearTimeout(poll);
+    const st = await api(q()).catch(() => null);
+    if (st) render(st);
+    // keep polling while any chat is working, so the list and the open chat stay up to date
+    if (location.hash === "#ai" && (!st || st.chats.some((c) => c.running))) poll = setTimeout(refresh, st ? 1200 : 5000);
+  };
   const form = h("form", { class: "aichat-form", onsubmit: async (e) => {
     e.preventDefault();
     const text = input.value.trim();
     if (!text && !attached.length) return;
-    const st = await act(() => api("/api/ai-chat", { method: "POST", body: { message: text, files: attached } })).catch(() => null);
-    if (st) { input.value = ""; attached = []; showChips(); render(st); }
-  } }, input, chips, h("div", { class: "row" }, send, attach, clear, picker));
+    const st = await act(() => api("/api/ai-chat", { method: "POST", body: { message: text, files: attached, chat: current } })).catch(() => null);
+    if (st) { input.value = ""; attached = []; showChips(); remember(st.chat); render(st); refresh(); }
+  } }, input, chips, h("div", { class: "row" }, send, attach, picker));
   input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); } });
-  clear.addEventListener("click", async () => { await act(() => api("/api/ai-chat/clear", { method: "POST" })).catch(() => null); refresh(); });
+  side.append(h("button", { class: "primary aichat-new", type: "button", text: "＋ New chat", onclick: () => open(null) }), list);
   main.append(h("h1", { text: "🧠 Management AI" }),
-    h("p", { class: "muted", text: "Tell it what to do on your server in plain words – kits, emote binds, teleports, zones, the store, plugins, settings, the console … It works like the management AI on Discord: risky actions wait for your ✅, and the hard limits always stay." }),
-    h("div", { class: "card aichat" }, log, form, note));
+    h("p", { class: "muted", text: "Tell it what to do on your server in plain words – kits, emote binds, teleports, zones, the store, plugins, settings, the console … It works like the management AI on Discord: risky actions wait for your ✅, and the hard limits always stay. You can keep several chats and switch between them." }),
+    h("div", { class: "card aichat" }, side,
+      h("section", { class: "aichat-main" }, h("div", { class: "aichat-head" }, toggle, heading), log, form, note)));
   refresh();
 };
 

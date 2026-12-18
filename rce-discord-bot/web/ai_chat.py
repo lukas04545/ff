@@ -1,7 +1,8 @@
 """The control panel's 🧠 Management AI chat: the panel's owners talk to the management AI (cogs/manager_ai.py) in
 the browser – the same tools and the same limits as an admin on Discord.
 
-Each panel user has their own conversation (in memory, the last MAX_HISTORY messages). A request runs in the
+Each panel user has their own chats, like ChatGPT or Claude: start a new one, switch between them, rename or delete
+them (up to MAX_CHATS, each with its last MAX_HISTORY messages, kept in the bot's database). A request runs in the
 background; the page polls its state. Anything the AI would ask a Discord admin to confirm ("✅ Do it") shows up as a
 card with ✅ Do it / ✖️ Cancel here and waits CONFIRM_SECONDS for the click – then it's cancelled.
 Attachments (📎): text files (e.g. a list of "kit add" commands – the AI can import it in one go) and pictures (for a
@@ -16,7 +17,9 @@ import contextlib
 import itertools
 import time
 
-MAX_HISTORY = 40
+MAX_HISTORY = 40                # messages kept per chat
+MAX_CHATS = 30                  # chats kept per panel user (the oldest go first)
+MAX_RUNNING = 3                 # chats of one user working at the same time
 MAX_TEXT = 3000
 CONFIRM_SECONDS = 120
 MAX_FILES = 5                   # attachments per message
@@ -64,18 +67,41 @@ def clean_attachments(raw) -> tuple[list[dict], list[tuple[str, str]], str | Non
 
 
 class ChatState:
-    def __init__(self) -> None:
-        self.history: list[dict] = []        # {"role", "content", "done": [...], "at"}
+    def __init__(self, chat_id: str = "", title: str = "", history=None, updated: float | None = None) -> None:
+        self.id = chat_id
+        self.title = title
+        self.history: list[dict] = list(history or [])    # {"role", "content", "done": [...], "at"}
+        self.updated = updated or time.time()
         self.running = False
         self.pending: dict | None = None     # {"id", "text", "future"}
         self.task: asyncio.Task | None = None
+
+    def summary(self) -> dict:
+        return {"id": self.id, "title": self.title or "New chat", "updated": int(self.updated),
+                "running": self.running, "waiting": self.pending is not None}
+
+    def saved(self) -> dict:
+        return {"id": self.id, "title": self.title, "updated": self.updated,
+                "history": [{k: h[k] for k in ("role", "content", "done", "at") if k in h} for h in self.history]}
+
+
+def title_of(text: str) -> str:
+    """A chat's name from its first message (like ChatGPT's sidebar)."""
+    words = " ".join(str(text or "").split())
+    return (words[:45].rsplit(" ", 1)[0] + " …") if len(words) > 48 else (words or "New chat")
 
 
 class PanelChat:
     def __init__(self, bot) -> None:
         self.bot = bot
-        self.users: dict[str, ChatState] = {}
+        self.users: dict[str, dict[str, ChatState]] = {}       # panel user -> chat id -> chat
         self._ids = itertools.count(1)
+        self._store = None
+        db = getattr(bot, "db", None) if bot is not None else None
+        if db is not None:
+            with contextlib.suppress(Exception):
+                from plugin_api import PluginData
+                self._store = PluginData(db, "panel_ai_chat")     # kept in the bot's (encrypted) database
 
     # ------------------------------------------------------------ availability
 
@@ -99,27 +125,78 @@ class PanelChat:
         return ("No AI key – hosted: ask your host; own install: set the DeepSeek API key in Settings → AI."
                 if saas_mode.enabled() else "No AI key – set the DeepSeek API key in Settings → AI.")
 
+    # ------------------------------------------------------------ the user's chats
+
+    def chats(self, user: str) -> dict[str, ChatState]:
+        chats = self.users.get(user)
+        if chats is None:
+            chats = {}
+            saved = []
+            if self._store is not None:
+                with contextlib.suppress(Exception):
+                    saved = self._store.get(f"chats:{user}", []) or []
+            for c in saved if isinstance(saved, list) else []:
+                if isinstance(c, dict) and c.get("id"):
+                    chats[str(c["id"])] = ChatState(str(c["id"]), str(c.get("title") or ""),
+                                                    c.get("history") or [], float(c.get("updated") or 0))
+            self.users[user] = chats
+        return chats
+
+    def save(self, user: str) -> None:
+        if self._store is None:
+            return
+        chats = sorted(self.chats(user).values(), key=lambda c: -c.updated)
+        with contextlib.suppress(Exception):
+            if chats:
+                self._store.set(f"chats:{user}", [c.saved() for c in chats if c.history][:MAX_CHATS])
+            else:
+                self._store.delete(f"chats:{user}")
+
+    def _chat(self, user: str, chat_id) -> ChatState | None:
+        return self.chats(user).get(str(chat_id or ""))
+
     # ------------------------------------------------------------ state
 
-    def state(self, user: str) -> dict:
-        s = self.users.get(user)
-        if s is None:
-            return {"available": self.available(), "why_not": "" if self.available() else self.why_not(),
-                    "history": [], "running": False, "pending": None}
-        return {"available": self.available(), "why_not": "" if self.available() else self.why_not(),
-                "history": [{k: h[k] for k in ("role", "content", "done") if k in h} for h in s.history],
-                "running": s.running,
-                "pending": {"id": s.pending["id"], "text": s.pending["text"]} if s.pending else None}
+    def state(self, user: str, chat_id=None) -> dict:
+        chats = self.chats(user)
+        s = chats.get(str(chat_id or ""))
+        out = {"available": self.available(), "why_not": "" if self.available() else self.why_not(),
+               "chats": [c.summary() for c in sorted(chats.values(), key=lambda c: -c.updated)],
+               "chat": None, "title": "New chat", "history": [], "running": False, "pending": None}
+        if s is not None:
+            out.update({"chat": s.id, "title": s.title or "New chat",
+                        "history": [{k: h[k] for k in ("role", "content", "done") if k in h} for h in s.history],
+                        "running": s.running,
+                        "pending": {"id": s.pending["id"], "text": s.pending["text"]} if s.pending else None})
+        return out
 
-    def clear(self, user: str) -> None:
-        s = self.users.get(user)
-        if s is not None and not s.running:
-            self.users.pop(user, None)
+    def clear(self, user: str, chat_id=None) -> bool:
+        """Deletes a chat (not while the AI is still working in it). No chat named: every finished one."""
+        chats = self.chats(user)
+        if chat_id is None:
+            for key in [k for k, c in chats.items() if not c.running]:
+                chats.pop(key)
+        else:
+            s = chats.get(str(chat_id))
+            if s is None or s.running:
+                return False
+            chats.pop(s.id)
+        self.save(user)
+        return True
+
+    def rename(self, user: str, chat_id, title: str) -> bool:
+        s = self._chat(user, chat_id)
+        title = " ".join(str(title or "").split())[:60]
+        if s is None or not title:
+            return False
+        s.title = title
+        self.save(user)
+        return True
 
     # ------------------------------------------------------------ asking
 
-    def send(self, user: str, text: str, attachments=None) -> str | None:
-        """Starts a request. Returns an error text, or None when it runs."""
+    def send(self, user: str, text: str, attachments=None, chat_id=None) -> str | ChatState:
+        """Starts a request in a chat (a new one without chat_id). Returns an error text, or the chat."""
         text = str(text or "").strip()[:MAX_TEXT]
         files, pictures, error = clean_attachments(attachments)
         if error:
@@ -130,16 +207,28 @@ class PanelChat:
             return "Write something first."
         if not self.available():
             return self.why_not()
-        s = self.users.setdefault(user, ChatState())
-        if s.running:
-            return "The AI is still working on your last message."
+        chats = self.chats(user)
+        s = chats.get(str(chat_id or ""))
+        if chat_id and s is None:
+            return "This chat doesn't exist any more."
+        if s is not None and s.running:
+            return "The AI is still working on your last message in this chat."
+        if sum(c.running for c in chats.values()) >= MAX_RUNNING:
+            return f"At most {MAX_RUNNING} chats can work at the same time – wait for one to finish."
+        if s is None:
+            s = ChatState(f"c{int(time.time() * 1000):x}{next(self._ids)}", title_of(text))
+            chats[s.id] = s
+            for old in sorted(chats.values(), key=lambda c: c.updated)[:max(0, len(chats) - MAX_CHATS)]:
+                if not old.running and old is not s:
+                    chats.pop(old.id)
         history = [{"role": h["role"], "content": h["content"]} for h in s.history]
         names = [f["name"] for f in files] + [label.strip("[]").split(": ", 1)[-1] for label, _ in pictures]
         s.history.append({"role": "user", "content": text, "at": time.time(),
                           "done": [f"📎 {n}" for n in names]})
+        s.updated = time.time()
         s.running = True
         s.task = asyncio.get_running_loop().create_task(self._run(user, s, text, history, files, pictures))
-        return None
+        return s
 
     async def _run(self, user: str, s: ChatState, text: str, history: list[dict], files=(), pictures=()) -> None:
         async def confirm(what: str) -> bool:
@@ -161,21 +250,26 @@ class PanelChat:
         s.history.append({"role": "assistant", "content": str(answer or "Done.")[:6000],
                           "done": list(out.get("done") or [])[:30], "at": time.time()})
         del s.history[:-MAX_HISTORY]
+        s.updated = time.time()
         s.running = False
+        self.save(user)
 
-    def decide(self, user: str, pending_id, ok: bool) -> bool:
+    def decide(self, user: str, pending_id, ok: bool, chat_id=None) -> bool:
         """✅ / ✖️ on a waiting action. False if there's no such action (any more)."""
-        s = self.users.get(user)
-        if s is None or s.pending is None or str(s.pending["id"]) != str(pending_id):
-            return False
-        future = s.pending["future"]
-        if not future.done():
-            future.set_result(bool(ok))
-        return True
+        chats = self.chats(user)
+        for s in ([chats.get(str(chat_id))] if chat_id else list(chats.values())):
+            if s is None or s.pending is None or str(s.pending["id"]) != str(pending_id):
+                continue
+            future = s.pending["future"]
+            if not future.done():
+                future.set_result(bool(ok))
+            return True
+        return False
 
     async def close(self) -> None:
-        for s in self.users.values():
-            if s.task is not None and not s.task.done():
-                s.task.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await s.task
+        for chats in self.users.values():
+            for s in chats.values():
+                if s.task is not None and not s.task.done():
+                    s.task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await s.task

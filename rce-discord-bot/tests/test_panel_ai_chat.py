@@ -59,14 +59,17 @@ def test_chat_api_confirm_cancel_and_access(bot, monkeypatch):  # noqa: F811
         await c.post("/api/login", json={"password": "secret123"}, headers=H)
         assert (await (await c.get("/api/me")).json())["ai_chat"] is True
         st = await (await c.get("/api/ai-chat")).json()
-        assert st["available"] and st["history"] == [] and not st["running"]
+        assert st["available"] and st["history"] == [] and not st["running"] and st["chats"] == []
         assert (await c.post("/api/ai-chat", json={"message": "noon"})).status == 403          # CSRF header
         assert (await c.post("/api/ai-chat", json={"message": " "}, headers=H)).status == 400
         r = await (await c.post("/api/ai-chat", json={"message": "make it noon"}, headers=H)).json()
-        assert r["running"] and r["history"][0]["content"] == "make it noon"
-        assert (await c.post("/api/ai-chat", json={"message": "again"}, headers=H)).status == 400   # one at a time
+        assert r["running"] and r["history"][0]["content"] == "make it noon" and r["chat"]
+        chat = r["chat"]
+        q = f"/api/ai-chat?chat={chat}"
+        assert (await c.post("/api/ai-chat", json={"message": "again", "chat": chat},
+                             headers=H)).status == 400                                  # one at a time per chat
         for _ in range(50):
-            st = await (await c.get("/api/ai-chat")).json()
+            st = await (await c.get(q)).json()
             if st["pending"]:
                 break
             await asyncio.sleep(0.02)
@@ -75,27 +78,27 @@ def test_chat_api_confirm_cancel_and_access(bot, monkeypatch):  # noqa: F811
         assert (await c.post("/api/ai-chat/confirm", json={"id": st["pending"]["id"], "ok": True},
                              headers=H)).status == 200
         for _ in range(50):
-            st = await (await c.get("/api/ai-chat")).json()
+            st = await (await c.get(q)).json()
             if not st["running"]:
                 break
             await asyncio.sleep(0.02)
         assert st["history"][-1] == {"role": "assistant", "content": "Time set.", "done": ["✅ env.time 12"]}
         assert seen[0][0] == "owner" and seen[0][2] == []
-        await c.post("/api/ai-chat", json={"message": "second"}, headers=H)          # earlier messages go along
+        await c.post("/api/ai-chat", json={"message": "second", "chat": chat}, headers=H)   # earlier messages go along
         for _ in range(50):
-            st = await (await c.get("/api/ai-chat")).json()
+            st = await (await c.get(q)).json()
             if st["pending"]:
                 break
             await asyncio.sleep(0.02)
         await c.post("/api/ai-chat/confirm", json={"id": st["pending"]["id"], "ok": False}, headers=H)
         for _ in range(50):
-            st = await (await c.get("/api/ai-chat")).json()
+            st = await (await c.get(q)).json()
             if not st["running"]:
                 break
             await asyncio.sleep(0.02)
         assert st["history"][-1]["content"] == "Left it." and len(seen[1][2]) == 2
         await c.post("/api/ai-chat/clear", headers=H)
-        assert (await (await c.get("/api/ai-chat")).json())["history"] == []
+        assert (await (await c.get(q)).json())["history"] == []
         # panel admins (not owners) don't get it – the AI works with the panel's owner rights
         await c.post("/api/users", json={"username": "bob", "password": "bobpassword1", "role": "admin"}, headers=H)
         await c.post("/api/logout", headers=H)
@@ -105,6 +108,54 @@ def test_chat_api_confirm_cancel_and_access(bot, monkeypatch):  # noqa: F811
     run(bot, scenario)
     from web.server import WebInterface
     assert WebInterface.ai_blocked("POST", "/api/ai-chat") and WebInterface.ai_blocked("GET", "/api/ai-chat")
+
+
+def test_several_chats_like_chatgpt(bot, monkeypatch):  # noqa: F811
+    from cogs.manager_ai import ManagerAI
+    from web.ai_chat import PanelChat, title_of
+    monkeypatch.setattr(ManagerAI, "ai", property(lambda self: NS(chat=None)))
+    seen = []
+
+    async def scenario(c):
+        cog = ManagerAI(bot)
+        await bot.add_cog(cog)
+
+        async def fake(user, text, history, ask, **kw):
+            seen.append((text, [m["content"] for m in history]))
+            return {"ok": True, "answer": f"re: {text}", "done": []}
+        cog.run_for_panel = fake
+        await c.post("/api/login", json={"password": "secret123"}, headers=H)
+
+        async def wait(chat):
+            for _ in range(50):
+                st = await (await c.get(f"/api/ai-chat?chat={chat}")).json()
+                if not st["running"]:
+                    return st
+                await asyncio.sleep(0.02)
+        a = (await (await c.post("/api/ai-chat", json={"message": "make a kit Starter with a stone pickaxe and 500 wood please"},
+                                 headers=H)).json())["chat"]
+        b = (await (await c.post("/api/ai-chat", json={"message": "list the zones"}, headers=H)).json())["chat"]
+        assert a != b                                                    # two chats working at the same time
+        await wait(a)
+        await wait(b)
+        await c.post("/api/ai-chat", json={"message": "and a Pro kit", "chat": a}, headers=H)
+        st = await wait(a)
+        assert [m["content"] for m in st["history"]][-2:] == ["and a Pro kit", "re: and a Pro kit"]
+        assert seen[-1][1] == ["make a kit Starter with a stone pickaxe and 500 wood please",
+                               "re: make a kit Starter with a stone pickaxe and 500 wood please"]   # only chat a
+        assert [x["id"] for x in st["chats"]] == [a, b]                   # the latest first
+        assert st["title"].startswith("make a kit Starter") and st["title"].endswith("…")
+        assert (await c.post("/api/ai-chat/rename", json={"chat": b, "title": "Zones"}, headers=H)).status == 200
+        assert (await c.post("/api/ai-chat", json={"message": "x", "chat": "nope"}, headers=H)).status == 400
+        # kept in the database: a fresh chat store (= after a restart) still has both
+        again = PanelChat(bot)
+        assert {x["title"] for x in again.state("owner")["chats"]} == {st["title"], "Zones"}
+        assert again.state("owner", b)["history"][-1]["content"] == "re: list the zones"
+        assert (await c.post("/api/ai-chat/clear", json={"chat": b}, headers=H)).status == 200
+        assert [x["id"] for x in (await (await c.get("/api/ai-chat")).json())["chats"]] == [a]
+        assert PanelChat(bot).state("owner", b)["chat"] is None
+    run(bot, scenario)
+    assert title_of("  hi   there ") == "hi there"
 
 
 def test_hosted_only_where_the_host_switched_it_on(bot, monkeypatch):  # noqa: F811

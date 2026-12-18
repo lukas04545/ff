@@ -20,6 +20,8 @@ You can add several and switch in the menu. One app for every server: it asks fo
 start (or gets it from the panel's **📲 Android app → Add this panel to the app** link, `rcepanel://add?url=…`), keeps a
 list of servers (switch in the menu ⋮) and shows the panel fullscreen. It remembers the login, supports file uploads
 (logos, pictures) and downloads, pull-to-refresh and the back button; links to other sites open in the browser.
+The server screen has a **🧠 Ask the Management AI** button (and ⋮ menu entry) for panel owners where the management
+AI is switched on – it opens the panel's AI chat page (`#ai`), whose 📎 button takes any file type and several files.
 
 The built app is `dist/rce-panel.apk` – every bot serves it at `/app/rce-panel.apk`, the shop at the same address.
 
@@ -30,7 +32,8 @@ Home screen: every server the player added (one pairing per server) – the link
 offline protection zone. Raid alerts as phone notifications (an alarm sound, also when the phone sleeps – a small
 "Watching your base" notification keeps it running) and the server's website. Players pair it with **/companion** on the
 server's Discord (a one-time link / 8-letter code, 15 minutes); it then polls `/p/companion/feed` every 20 s with its
-own token. Built into `dist/rce-companion.apk`, served at `/app/rce-companion.apk`.
+own token. Built into `dist/rce-companion.apk`, served at `/app/rce-companion.apk`. The Hub shows a **🔴 Live now** card
+while the server's streamers (📺 Streamers plugin) are live – tap one to watch.
 
 ## Building
 

@@ -92,8 +92,19 @@ public class WebActivity extends Activity {
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
                 if (filePick != null) filePick.onReceiveValue(null);
                 filePick = callback;
+                // Our own picker: the page's accept list holds file endings (".txt") that Android's own intent can't
+                // match, and the 🧠 chat takes several files at once.
+                Intent pick = new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE);
+                boolean picturesOnly = true;
+                for (String type : params.getAcceptTypes()) {
+                    if (type == null || type.isEmpty() || !type.startsWith("image/")) picturesOnly = false;
+                }
+                pick.setType(picturesOnly ? "image/*" : "*/*");
+                if (params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) {
+                    pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                }
                 try {
-                    startActivityForResult(params.createIntent(), FILE_REQUEST);
+                    startActivityForResult(Intent.createChooser(pick, "Choose a file"), FILE_REQUEST);
                 } catch (ActivityNotFoundException e) {
                     filePick = null;
                     return false;
@@ -138,7 +149,16 @@ public class WebActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         if (request == FILE_REQUEST && filePick != null) {
-            filePick.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data));
+            Uri[] picked = null;
+            if (result == RESULT_OK && data != null) {
+                if (data.getClipData() != null) {                  // several files
+                    picked = new Uri[data.getClipData().getItemCount()];
+                    for (int i = 0; i < picked.length; i++) picked[i] = data.getClipData().getItemAt(i).getUri();
+                } else if (data.getData() != null) {
+                    picked = new Uri[]{data.getData()};
+                }
+            }
+            filePick.onReceiveValue(picked);
             filePick = null;
             return;
         }
