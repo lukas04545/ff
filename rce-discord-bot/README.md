@@ -1215,6 +1215,18 @@ and it does it with tools:
   servers, gift cards and plugin code; settings it changes never include secrets (tokens, passwords, keys) or access
   settings (web host/port/password, admin roles, its own permissions). Secret-looking values are hidden from it in
   everything it reads. Its changes appear in the admin log as *"Web interface (Management AI)"*.
+**🧠 In the control panel too:** *Admin → 🧠 Management AI* is a chat window for the panel's **owners** (panel
+admins don't get it – the AI works with the panel's owner rights). Same tools and limits as on Discord: write what you
+want, its actions show up under the answer, and anything risky shows a card with **✅ Do it / ✖️ Cancel** that cancels
+itself after 2 minutes. Each panel account has its own conversation (the last 40 messages, **Clear the
+conversation**); the panel user is never treated as the bot owner. **📎 Attach files:** text files (up to 5 per message, 300 KB
+each – kit lists, configs, logs …) and pictures (up to 3, shrunk to 1280 px; only used when the AI model can look at
+pictures). A file of `kit add "kit" "item" amount condition container` lines (like an export of your in-game kits)
+is imported **in one go**: the AI checks every item, skips kits that already exist (unless you say to add to them),
+leaves out unknown items, shows what it will create and waits for one ✅ – then sends the lines to the server.
+Attachments are only used for that one message and never stored. Requests go to the admin log as *"Management AI
+for <user> (control panel)"*. Hosted servers: the page is only there where the host switched the management AI on
+for the server (the same switch as for its Discord); own installs: whenever the AI key is set.
 Risky actions – a kit for everyone, deleting a custom kit, resetting claims, any console command – are only done
 after the admin who asked clicks **✅ Do it** (2 minutes, then it's cancelled). Commands that stop the server or
 kill/delete things (`quit`, `restart`, `deleteentity`, `killplayer` …) are always blocked for the AI. Every action
@@ -2101,8 +2113,8 @@ slots** that only you can unlock (enforced server-side), and an **owner panel** 
 with every customer, subscription, slot, server and its health – suspend, reactivate, restart, remove, purge;
 add-ons you switch on per customer (**own bot**, **AI features**) and **updates only from there** (tenants can't
 update themselves; one click updates everyone with a rolling restart). The **management AI** is yours: the owner
-panel has a 🧠 *Management AI* chat for every server, and it answers in a server's Discord only where you switched it
-on (separate from the AI add-on). Optionally connect your own **management Discord** (`CP_HQ_BOT_TOKEN`,
+panel has a 🧠 *Management AI* chat for every server, and it answers in a server's Discord and in the customer's
+control panel (🧠 *Management AI* page, for the panel's owners) only where you switched it on (separate from the AI add-on). Optionally connect your own **management Discord** (`CP_HQ_BOT_TOKEN`,
 `CP_HQ_GUILD_ID`, `CP_HQ_ADMIN_IDS`). The bot creates everything there by itself: staff roles (HQ Admin / Support /
 Viewer), an overview, the management AI, alerts, an audit feed, a staff panel and a live panel channel with buttons for
 every customer who bought the bot.
