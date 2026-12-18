@@ -16,6 +16,12 @@
 Settings come from /etc/rce-saas.env (CP_ENV_FILE) – no need to load it by hand. Run as root, every command drops to
 the user that owns the bot folder (e.g. rcebot) after reading it, so files never end up owned by root.
   create-owner <username>      owner account for the owner panel (password + TOTP for an authenticator app)
+  owners                       every owner-panel login (owners and staff)
+  reset-login [<username>] [--password X] [--keep-2fa] [--keep-passkeys]
+                               new password + new 2FA key for one login (asks for the password; prints the key);
+                               passkeys removed, every browser login and app token of it signed out
+  reset-all-logins [--yes]     EVERY owner-panel login is locked (password, 2FA, passkeys, sessions) and gets a
+                               one-time link (48 h) to choose a new password and get a new 2FA key – printed here
   run                          supervisor + health checks + Caddy config + portal + owner panel
   import-server ...            MIGRATION: an existing bot folder becomes a tenant server (data, settings, token)
   grant <email> <slots>        unlock extra server slots (same as the owner panel)
@@ -155,6 +161,86 @@ def cmd_create_owner(args, settings: Settings) -> int:
     print("Add this to your authenticator app (it's needed for every owner login):")
     print(otpauth_uri(totp, args.username, "RCE SaaS owner"))
     print(f"Or type the key in by hand (time-based, 6 digits): {totp}")
+    return 0
+
+
+def _owner_links(settings: Settings, path: str) -> list[str]:
+    out = [f"{settings.portal_url}{settings.owner_path}{path}"] if settings.owner_path else []
+    return out + [f"http://127.0.0.1:{settings.owner_port}{path}   (private: ssh -L {settings.owner_port}:127.0.0.1:"
+                  f"{settings.owner_port} <vps>)"]
+
+
+def cmd_owners(args, settings: Settings) -> int:
+    from control_plane import owner_reset
+    rows = owner_reset.owners(DB(settings.db_path))
+    if not rows:
+        print("No owner-panel login yet – `login-link` lets you create yours.")
+    for r in rows:
+        print(f"  {r['username']:<32} {r['role'] or 'owner'}")
+    return 0
+
+
+def cmd_reset_login(args, settings: Settings) -> int:
+    """One login: a new password (asked twice, or --password) and a new 2FA key; everything else signed out."""
+    from control_plane import owner_reset
+    from web.totp import otpauth_uri
+    db = DB(settings.db_path)
+    rows = owner_reset.owners(db)
+    names = [r["username"] for r in rows]
+    name = args.username or (names[0] if len(names) == 1 else "")
+    if not name:
+        print("Which login? " + (", ".join(names) if names else "There's none yet – use `login-link`."))
+        return 1
+    if name not in names:
+        match = [n for n in names if n.lower() == name.lower()]
+        if not match:
+            print(f"There's no login called {name}. Logins: {', '.join(names) or 'none'}")
+            return 1
+        name = match[0]
+    password = args.password
+    if not password:
+        password = getpass.getpass(f"New password for {name} (16+ characters): ")
+        if password != getpass.getpass("Again: "):
+            print("The two passwords aren't the same – nothing changed.")
+            return 1
+    if len(password) < 16:
+        print("Use at least 16 characters – nothing changed.")
+        return 1
+    totp = owner_reset.reset(db, name, password=password, new_2fa=not args.keep_2fa,
+                             passkeys=not args.keep_passkeys, actor="cli")
+    print(f"✅ New password for {name}. Every other login of it (browsers, the Android app) is signed out."
+          + ("" if args.keep_passkeys else " Its passkeys are removed."))
+    if totp:
+        print("New 2FA key – add it to your authenticator app now (the old one doesn't work any more):")
+        print(f"  {totp}")
+        print(f"  {otpauth_uri(totp, name, 'RCE SaaS owner')}")
+    else:
+        print("The 2FA key stays the same.")
+    return 0
+
+
+def cmd_reset_all_logins(args, settings: Settings) -> int:
+    """Every login locked at once (e.g. after a leak) – each gets a one-time link to set a new password and 2FA."""
+    from control_plane import owner_reset
+    db = DB(settings.db_path)
+    rows = owner_reset.owners(db)
+    if not rows:
+        print("There's no owner-panel login.")
+        return 1
+    print("This locks EVERY owner-panel login: " + ", ".join(r["username"] for r in rows) + ".")
+    print("Passwords, 2FA keys and passkeys stop working and everybody is signed out (browsers and the app).")
+    print("Each login gets a one-time link (48 hours) to choose a new password and get a new 2FA key.")
+    if not args.yes and input("Type RESET to go on: ").strip() != "RESET":
+        print("Nothing changed.")
+        return 1
+    for r in rows:
+        owner_reset.reset(db, r["username"], password=None, new_2fa=True, passkeys=True, actor="cli")
+        token = owner_reset.reset_link(db, r["username"])
+        print(f"\n{r['username']} ({r['role'] or 'owner'}):")
+        for link in _owner_links(settings, f"/invite/{token}"):
+            print(f"  {link}")
+    print("\nSend each person ONLY their own link. Until they use it, they can't sign in. Locked out yourself and "
+          "the link expired? Run `reset-login <your name>` or `login-link`.")
     return 0
 
 
@@ -654,6 +740,14 @@ def main(argv: list[str] | None = None) -> int:
     o.add_argument("username")
     o.add_argument("--password")
     sub.add_parser("run")
+    sub.add_parser("owners")
+    rl = sub.add_parser("reset-login")
+    rl.add_argument("username", nargs="?", help="the login (default: the only one)")
+    rl.add_argument("--password", help="the new password (default: asked, not shown)")
+    rl.add_argument("--keep-2fa", action="store_true", help="keep the current 2FA key")
+    rl.add_argument("--keep-passkeys", action="store_true", help="keep its passkeys")
+    ra = sub.add_parser("reset-all-logins")
+    ra.add_argument("--yes", action="store_true", help="don't ask for RESET")
     g = sub.add_parser("grant")
     g.add_argument("email")
     g.add_argument("slots", type=int)
@@ -708,7 +802,8 @@ def main(argv: list[str] | None = None) -> int:
     return {"init": cmd_init, "create-owner": cmd_create_owner, "grant": cmd_grant, "rotate-keys": cmd_rotate,
             "import-server": cmd_import, "addon": cmd_addon, "update": cmd_update,
             "links": cmd_links, "login-link": cmd_login_link, "setup": cmd_setup,
-            "adopt": cmd_adopt, "cloudflare": cmd_cloudflare, "shared-bot": cmd_shared_bot}[args.cmd](args, settings)
+            "adopt": cmd_adopt, "owners": cmd_owners, "reset-login": cmd_reset_login,
+            "reset-all-logins": cmd_reset_all_logins, "cloudflare": cmd_cloudflare, "shared-bot": cmd_shared_bot}[args.cmd](args, settings)
 
 
 if __name__ == "__main__":
