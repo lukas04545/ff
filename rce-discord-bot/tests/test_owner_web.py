@@ -445,3 +445,102 @@ def test_installing_an_update_restarts_the_control_plane(cp, monkeypatch):  # no
         finally:
             await c.close()
     asyncio.run(scenario())
+
+
+def test_owners_change_passwords_reset_logins_and_2fa_stays_required(cp):  # noqa: F811
+    import asyncio
+    import re as _re
+
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from control_plane import app_api, websettings
+    from control_plane.web import build_owner
+    from tests.test_control_plane import csrf_of
+    from web.totp import code_at
+    from web.users import hash_password, verify_password
+
+    def code(name):
+        secret = cp.db.one("SELECT totp_secret FROM owners WHERE username = ?", (name,))["totp_secret"]
+        return code_at(secret, int(time.time() // 30))
+
+    async def changed():
+        pass
+
+    async def scenario():
+        boss = TestClient(TestServer(build_owner(cp.db, cp.box, cp.settings, changed)))
+        await boss.start_server()
+        mate, staff = TestClient(boss.server), TestClient(boss.server)
+        try:
+            await boss.post(f"/once/{websettings.new_login_link(cp.db)}",
+                            data={"username": "boss", "password": "owner-password-123"})
+            from web.totp import new_secret
+            for name, role in (("mate", "owner"), ("helper", "staff")):
+                cp.db.run("INSERT INTO owners (username, password_hash, totp_secret, role) VALUES (?, ?, ?, ?)",
+                          (name, hash_password(f"{name}-password-12345"), new_secret(), role))
+            for c, name in ((mate, "mate"), (staff, "helper")):
+                r = await c.post("/login", data={"username": name, "password": f"{name}-password-12345",
+                                                 "code": code(name)}, allow_redirects=False)
+                assert r.status == 303
+            app_token = app_api.issue(cp.db, "o", "mate")
+            page = await (await boss.get("/owners")).text()
+            assert "2FA is required for everyone" in page and "Set password" in page and "Reset link" in page
+            t = csrf_of(page)
+            # an owner sets mate's password: needs 16+ chars, the same twice and the owner's own 2FA code
+            bad = await (await boss.post("/owners/mate/password", data={"csrf": t, "password": "x" * 16,
+                                                                         "password2": "y" * 16, "code": code("boss")})).text()
+            assert "the same" in bad and "New password for" not in bad
+            bad = await (await boss.post("/owners/mate/password", data={"csrf": t, "password": "new-mate-pass-1234",
+                                                                         "password2": "new-mate-pass-1234", "code": "000000"})).text()
+            assert "Wrong 2FA code" in bad
+            ok = await (await boss.post("/owners/mate/password", data={"csrf": t, "password": "new-mate-pass-1234",
+                                                                        "password2": "new-mate-pass-1234",
+                                                                        "code": code("boss")})).text()
+            assert "New password for <b>mate</b>" in ok
+            row = cp.db.one("SELECT password_hash FROM owners WHERE username = 'mate'")
+            assert verify_password("new-mate-pass-1234", row["password_hash"])
+            assert (await mate.get("/settings", allow_redirects=False)).status == 303      # signed out
+            assert cp.db.one("SELECT 1 FROM settings_kv WHERE key = ?", (app_api._key("o", app_token),)) is None
+            assert (await boss.get("/settings", allow_redirects=False)).status == 200       # boss stays in
+            # staff: no Owners page, but their own login
+            assert (await staff.get("/owners")).status == 403
+            assert (await staff.post("/owners/mate/password", data={"csrf": "x"})).status == 403
+            page = await (await staff.get("/account")).text()
+            assert "Change my password" in page
+            st = csrf_of(page)
+            assert "current password is wrong" in await (await staff.post("/account/password", data={
+                "csrf": st, "current": "nope", "password": "helper-new-pass-123", "password2": "helper-new-pass-123",
+                "code": code("helper")})).text()
+            r = await staff.post("/account/password", data={
+                "csrf": st, "current": "helper-password-12345", "password": "helper-new-pass-123",
+                "password2": "helper-new-pass-123", "code": code("helper")})
+            assert "Password changed" in await r.text()
+            assert (await staff.get("/account", allow_redirects=False)).status == 200        # this login stays
+            old = cp.db.one("SELECT totp_secret FROM owners WHERE username = 'helper'")["totp_secret"]
+            page = await (await staff.post("/account/2fa", data={"csrf": csrf_of(await (await staff.get("/account")).text()),
+                                                                 "current": "helper-new-pass-123",
+                                                                 "code": code("helper")})).text()
+            new = cp.db.one("SELECT totp_secret FROM owners WHERE username = 'helper'")["totp_secret"]
+            assert new != old and new in page
+            # a reset link: mate chooses a new password and gets a new 2FA key
+            page = await (await boss.post("/owners/mate/reset", data={"csrf": t})).text()
+            link = _re.search(r"(http://\S+/invite/[A-Za-z0-9_-]+)", page)[1]
+            path = link.split(str(boss.server.port), 1)[1]
+            assert "New login for mate" in await (await mate.get(path)).text()
+            old = cp.db.one("SELECT totp_secret FROM owners WHERE username = 'mate'")["totp_secret"]
+            page = await (await mate.post(path, data={"password": "mate-reset-pass-1234"})).text()
+            row = cp.db.one("SELECT * FROM owners WHERE username = 'mate'")
+            assert row["totp_secret"] != old and row["totp_secret"] in page and row["role"] == "owner"
+            assert verify_password("mate-reset-pass-1234", row["password_hash"])
+            assert (await mate.get("/settings", allow_redirects=False)).status == 200       # signed in again
+            assert "doesn't work" in await (await mate.get(path)).text()                     # used up
+            # 2FA stays required: the right password without the code doesn't sign in
+            fresh = TestClient(boss.server)
+            r = await fresh.post("/login", data={"username": "mate", "password": "mate-reset-pass-1234", "code": ""},
+                                 allow_redirects=False)
+            assert "Wrong" in r.headers["Location"]
+            await fresh.close()
+        finally:
+            await mate.close()
+            await staff.close()
+            await boss.close()
+    asyncio.run(scenario())

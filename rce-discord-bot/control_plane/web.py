@@ -83,8 +83,10 @@ class Sessions:
     def _sig(self, msg: str) -> str:
         return hmac.new(self.key, msg.encode(), hashlib.sha256).hexdigest()
 
-    def issue(self, resp: web.StreamResponse, subject: str, request: web.Request, *, path: str = "/") -> None:
-        msg = f"{subject}.{int(time.time()) + SESSION_TTL}.{secrets.token_hex(8)}"
+    def issue(self, resp: web.StreamResponse, subject: str, request: web.Request, *, path: str = "/",
+              at: int | None = None) -> None:
+        """at: the issue time to stamp (default now) – later than a password change, for the login that stays."""
+        msg = f"{subject}.{max(at or 0, int(time.time())) + SESSION_TTL}.{secrets.token_hex(8)}"
         resp.set_cookie(self.cookie, f"{msg}.{self._sig(msg)}", httponly=True, samesite="Strict", max_age=SESSION_TTL,
                         secure=request.headers.get("X-Forwarded-Proto") == "https" or request.secure, path=path)
 
@@ -95,6 +97,11 @@ class Sessions:
             return None
         msg = ".".join(parts[:3])
         return parts[0] if hmac.compare_digest(parts[3], self._sig(msg)) else None
+
+    def issued(self, request: web.Request) -> int:
+        """When this (valid) session cookie was issued – 0 if there's none."""
+        parts = request.cookies.get(self.cookie, "").split(".")
+        return int(parts[1]) - SESSION_TTL if len(parts) == 4 and parts[1].isdigit() else 0
 
     def csrf(self, request: web.Request) -> str:
         return self._sig("csrf:" + request.cookies.get(self.cookie, ""))[:32]
@@ -146,7 +153,9 @@ STAFF_CAN = tuple((m, re.compile(p)) for m, p in (
     ("POST", r"^/customers/new$"), ("POST", r"^/customers/\d+/(trial|days|server|dashboard)$"),
     ("POST", r"^/servers/\d+/(open|password-link|rcon-reset)$"),
     ("POST", r"^/passkeys(/options)?$"), ("POST", r"^/passkeys/[A-Za-z0-9_-]+/remove$"), ("POST", r"^/logout$"),
+    ("GET", r"^/account$"), ("POST", r"^/account/(password|2fa)$"),       # their own login only
 ))
+MIN_OWNER_PASSWORD = 16
 ROLES = {"owner": "Owner – everything", "staff": "Staff – customers only"}
 
 
@@ -1113,8 +1122,10 @@ def build_owner(db: DB, box: SecretBox, settings: Settings, changed: Callable[[]
 
     def owner(request) -> str:
         sub = sess.subject(request)
-        if not sub or not sub.startswith("o:") or db.one("SELECT 1 FROM owners WHERE username = ?", (sub[2:],)) is None:
-            raise go("/login")
+        row = db.one("SELECT pw_changed_at FROM owners WHERE username = ?", (sub[2:],)) \
+            if sub and sub.startswith("o:") else None
+        if row is None or (row["pw_changed_at"] or 0) >= sess.issued(request):
+            raise go("/login")                           # gone, or the password changed since this login
         return sub[2:]
 
     def hidden(request) -> str:
@@ -2085,15 +2096,28 @@ its website – their panel → <b>🧪 Playground bot ↗</b> (same login).</p>
 
     async def owners_page(request, msg: str = ""):
         who = owner(request)
+        def actions(name: str) -> str:
+            if name == who:
+                return f"<a class=btn href={P}/account>🔑 Change my password / 2FA</a>"
+            return (f"<details class=inline><summary>Set password</summary><form method=post "
+                    f"action='{esc(P)}/owners/{esc(name)}/password'>{hidden(request)}<input name=password type=password "
+                    f"minlength={MIN_OWNER_PASSWORD} required autocomplete=new-password placeholder='New password "
+                    f"({MIN_OWNER_PASSWORD}+ characters)'> <input name=password2 type=password required "
+                    f"autocomplete=new-password placeholder='Again'> <input name=code inputmode=numeric required "
+                    f"autocomplete=one-time-code placeholder='Your 2FA code'> <button>Set</button></form></details> "
+                    + button(request, f"/owners/{name}/reset", "Reset link",
+                             confirm=f"Make a one-time link for {name} to choose a new password and a new 2FA key? "
+                                     f"Their current password, 2FA key and passkeys stop working when they use it.")
+                    + " " + button(request, f"/owners/{name}/remove", "Remove", danger=True,
+                                   confirm=f"Remove {name} from the owner panel?"))
         rows = "".join(
             f"<tr><td><b>{esc(o['username'])}</b>{' <span class=muted>(you)</span>' if o['username'] == who else ''}"
             f"</td><td>{pill('active' if (o['role'] or 'owner') == 'owner' else 'trial')} "
-            f"{esc(ROLES.get(o['role'] or 'owner', ''))}</td><td>{passkeys.count(o['username'])} passkey(s)</td><td>"
-            + ("" if o["username"] == who else button(request, f"/owners/{o['username']}/remove", "Remove", danger=True,
-                                                      confirm=f"Remove {o['username']} from the owner panel?"))
-            + "</td></tr>" for o in db.q("SELECT username, role FROM owners ORDER BY rowid"))
+            f"{esc(ROLES.get(o['role'] or 'owner', ''))}</td><td>🔐 2FA app · {passkeys.count(o['username'])} "
+            f"passkey(s)</td><td>{actions(o['username'])}</td></tr>"
+            for o in db.q("SELECT username, role FROM owners ORDER BY rowid"))
         pending = "".join(
-            f"<tr><td>{esc(v['username'])} <span class=muted>({esc(v.get('role', 'owner'))})</span></td><td "
+            f"<tr><td>{esc(v['username'])} <span class=muted>({'password reset' if v.get('reset') else esc(v.get('role', 'owner'))})</span></td><td "
             f"class=muted>by {esc(v.get('by', ''))}, until "
             f"{time.strftime('%Y-%m-%d %H:%M', time.gmtime(v['until']))} UTC</td><td>"
             + button(request, f"/owners/invites/{k[:16]}/cancel", "Cancel", danger=True) + "</td></tr>"
@@ -2102,13 +2126,17 @@ its website – their panel → <b>🧪 Playground bot ↗</b> (same login).</p>
 <p class=muted><b>Owners</b> can do everything (customers, servers, billing, settings, updates, other owners).
 <b>Staff</b> – e.g. your team mates – can add customers, start free trials, create servers, open customers' panels and
 dashboards and make password links; nothing else (no settings, packages, domains, updates, removing or suspending).</p>
-<div class=card><h2>People with access</h2><table>{rows}</table></div>
+<div class=card><h2>People with access</h2><table>{rows}</table>
+<p class=muted>🔐 <b>2FA is required for everyone:</b> every password login needs the 6-digit code from their
+authenticator app – the only other way in is a passkey. <b>Set password</b> changes someone's password at once (you
+confirm with your own 2FA code) and signs them out everywhere, the Android app too. <b>Reset link</b> lets them choose a
+new password and get a new 2FA key themselves (e.g. a lost phone) – you never see it.</p></div>
 <div class=card><h2>➕ Add a person</h2><p class=muted>You get a one-time link (48 hours). They open it, choose their
 password and add the 2FA key to their authenticator app – you never see their password.</p>
 <form method=post action={P}/owners/invite>{hidden(request)}<input name=username placeholder="Their username"
 required pattern="[A-Za-z0-9_.-]{{3,32}}"> <select name=role><option value=staff>Staff – customers only</option>
 <option value=owner>Owner – everything</option></select> <button>Create invite link</button></form>
-{f'<h3>Open invites</h3><table>{pending}</table>' if pending else ''}</div>""")
+{f'<h3>Open invites and reset links</h3><table>{pending}</table>' if pending else ''}</div>""")
 
     async def owners_get(request):
         return await owners_page(request)
@@ -2159,11 +2187,139 @@ link – it works once, for 48 hours (shown only now):</p><pre style="white-spac
         db.audit(f"owner:{who}", "owner.remove", detail=name)
         raise go("/owners")                              # their sessions end at once (owner() checks the table)
 
+    def end_logins(name: str) -> int:
+        """Every browser login (owner() compares the time) and every app token of this person stops working.
+        Returns the stamp; a login that should stay is issued with at=stamp + 1."""
+        from control_plane import app_api
+        stamp = int(time.time())
+        db.run("UPDATE owners SET pw_changed_at = ? WHERE username = ?", (stamp, name))
+        app_api.revoke_subject(db, "o", name)
+        return stamp
+
+    def new_password_problem(data: dict) -> str:
+        password = str(data.get("password") or "")
+        if len(password) < MIN_OWNER_PASSWORD:
+            return f"The new password needs {MIN_OWNER_PASSWORD}+ characters."
+        if password != str(data.get("password2") or ""):
+            return "The two new passwords aren't the same."
+        return ""
+
+    def own_code_ok(name: str, code: str) -> bool:
+        from web.totp import matching_step
+        row = db.one("SELECT totp_secret FROM owners WHERE username = ?", (name,))
+        return row is not None and matching_step(row["totp_secret"], str(code or "").strip()) is not None
+
+    async def owner_set_password(request):
+        """An owner sets another person's password (confirmed with the owner's own 2FA code)."""
+        from web.users import hash_password
+        who = owner(request)
+        data = await sess.form(request)
+        name = request.match_info["name"]
+        if name == who:
+            raise go("/account")
+        if db.one("SELECT 1 FROM owners WHERE username = ?", (name,)) is None:
+            raise go("/owners")
+        if user_limiter.hit("setpw:" + who) is not None:
+            return await owners_page(request, "<p class=err>Too many tries – wait a few minutes.</p>")
+        problem = new_password_problem(data)
+        if not problem and not own_code_ok(who, data.get("code")):
+            problem = "Wrong 2FA code (yours, from your authenticator app)."
+        if problem:
+            return await owners_page(request, f"<p class=err>{esc(problem)}</p>")
+        db.run("UPDATE owners SET password_hash = ? WHERE username = ?", (hash_password(str(data["password"])), name))
+        end_logins(name)
+        db.audit(f"owner:{who}", "owner.password_set", detail=name)
+        return await owners_page(request, f"<p class=ok>✅ New password for <b>{esc(name)}</b> – they're signed out "
+                                          f"everywhere. Their 2FA key stays the same.</p>")
+
+    async def owner_reset_link(request):
+        """A one-time link (48 h): they choose a new password and get a new 2FA key; their passkeys are removed."""
+        who = owner(request)
+        await sess.form(request)
+        name = request.match_info["name"]
+        if name == who or db.one("SELECT 1 FROM owners WHERE username = ?", (name,)) is None:
+            raise go("/owners")
+        invites = {k: v for k, v in _invites().items() if not (v.get("reset") and v["username"] == name)}
+        token = secrets.token_urlsafe(32)
+        invites[hashlib.sha256(token.encode()).hexdigest()] = {"username": name, "by": who, "reset": True,
+                                                               "role": role_of(name), "until": int(time.time()) + INVITE_TTL}
+        _save_invites(invites)
+        db.audit(f"owner:{who}", "owner.reset_link", detail=name)
+        link = f"{base_url(request)}/invite/{token}"
+        return await owners_page(request, f"""<div class=card><h2>🔗 Reset link for {esc(name)}</h2><p>Send them this
+link – it works once, for 48 hours (shown only now). Until they use it, their current login keeps working:</p>
+<pre style="white-space:pre-wrap;user-select:all">{esc(link)}</pre></div>""")
+
+    def account_page(request, who: str, msg: str = "") -> web.Response:
+        pw = f"minlength={MIN_OWNER_PASSWORD} required autocomplete=new-password"
+        return page("My login", f"""<p><a href={P}/>← owner panel</a></p><h1>🔑 My login – {esc(who)}</h1>{msg}
+<div class=card><h2>Change my password</h2><form method=post action={P}/account/password>{hidden(request)}
+<p><input name=current type=password required autocomplete=current-password placeholder="Current password"></p>
+<p><input name=password type=password {pw} placeholder="New password ({MIN_OWNER_PASSWORD}+ characters)">
+<input name=password2 type=password {pw} placeholder="New password again"></p>
+<p><input name=code inputmode=numeric required autocomplete=one-time-code placeholder="2FA code"> <button>Change
+password</button></p></form><p class=muted>Your other logins (other browsers, the Android app) are signed out.</p></div>
+<div class=card><h2>📱 New 2FA key</h2><p class=muted>For a new phone or authenticator app. The old key stops working
+at once – add the new one straight away.</p><form method=post action={P}/account/2fa>{hidden(request)}<input
+name=current type=password required autocomplete=current-password placeholder="Current password"> <input name=code
+inputmode=numeric required autocomplete=one-time-code placeholder="Current 2FA code"> <button>Make a new 2FA
+key</button></form></div><p class=muted>Passkeys: <a href={P}/settings>Settings → Passkeys</a>.</p>""")
+
+    async def account_get(request):
+        return account_page(request, owner(request))
+
+    def own_check(who: str, data: dict) -> str:
+        from web.users import verify_password
+        if user_limiter.hit(f"account:{who}") is not None:       # per account (not the sign-in budget of the IP)
+            return "Too many tries – wait a few minutes."
+        row = db.one("SELECT password_hash FROM owners WHERE username = ?", (who,))
+        if row is None or not verify_password(str(data.get("current") or ""), row["password_hash"]):
+            return "Your current password is wrong."
+        if not own_code_ok(who, data.get("code")):
+            return "Wrong 2FA code."
+        return ""
+
+    async def account_password(request):
+        from web.users import hash_password
+        who = owner(request)
+        data = await sess.form(request)
+        problem = own_check(who, data) or new_password_problem(data)
+        if problem:
+            return account_page(request, who, f"<p class=err>{esc(problem)}</p>")
+        db.run("UPDATE owners SET password_hash = ? WHERE username = ?", (hash_password(str(data["password"])), who))
+        stamp = end_logins(who)
+        db.audit(f"owner:{who}", "owner.password_change", detail=_client_ip(request))
+        resp = account_page(request, who, "<p class=ok>✅ Password changed. Your other logins are signed out.</p>")
+        sess.issue(resp, f"o:{who}", request, path=P or "/", at=stamp + 1)          # this login stays
+        return resp
+
+    async def account_2fa(request):
+        from web.totp import new_secret, otpauth_uri
+        who = owner(request)
+        data = await sess.form(request)
+        problem = own_check(who, data)
+        if problem:
+            return account_page(request, who, f"<p class=err>{esc(problem)}</p>")
+        totp = new_secret()
+        db.run("UPDATE owners SET totp_secret = ? WHERE username = ?", (totp, who))
+        db.audit(f"owner:{who}", "owner.2fa_change", detail=_client_ip(request))
+        return account_page(request, who, f"""<div class=card><h2>✅ Your new 2FA key – add it now</h2><p>Authenticator
+app → add account → enter key manually (time-based, 6 digits):</p><p><code style='font-size:1.2rem'>{esc(totp)}</code></p>
+<p class=muted>Or open: <code>{esc(otpauth_uri(totp, who, 'RCE SaaS owner'))}</code></p><p>The old key doesn't work
+any more.</p></div>""")
+
     async def invite_page(request):
         found = _invite(request.match_info["token"])
         if found is None:
             return page("Link used", "<div class=card><h1>This invite doesn't work (any more)</h1><p>An invite works "
                                      "once and for 48 hours – ask for a new one.</p></div>")
+        if found[1].get("reset"):
+            return page("New login", f"""<h1>New login for {esc(found[1]['username'])}</h1><div class=card>
+<p>{esc(found[1].get('by', ''))} sent you this link. Choose a new password (16+ characters) – you get a new 2FA key next.
+Your old password, 2FA key and passkeys stop working.</p>
+<form method=post action={P}/invite/{esc(request.match_info['token'])}><input name=password type=password
+minlength=16 required autocomplete=new-password placeholder="New password (16+ characters)"> <button>Set my new
+login</button></form></div>""")
         return page("Owner invite", f"""<h1>Welcome, {esc(found[1]['username'])}</h1><div class=card>
 <p>You were invited to the owner panel by {esc(found[1].get('by', ''))}. Choose your password (16+ characters):</p>
 <form method=post action={P}/invite/{esc(request.match_info['token'])}><input name=password type=password
@@ -2190,19 +2346,29 @@ minlength=16 required autocomplete=new-password placeholder="Password (16+ chara
         invites.pop(key, None)
         _save_invites(invites)                           # used up, whatever happens next
         username = inv["username"]
-        if db.one("SELECT 1 FROM owners WHERE lower(username) = ?", (username.lower(),)):
-            raise go("/login?e=That+username+exists+already")
         totp = new_secret()
-        role = inv.get("role") if inv.get("role") in ROLES else "owner"
-        db.run("INSERT INTO owners (username, password_hash, totp_secret, role) VALUES (?, ?, ?, ?)",
-               (username, hash_password(password), totp, role))
-        db.audit(f"owner:{username}", "owner.create", detail=f"{role}, invited by {inv.get('by', '')} from {ip}")
+        stamp = 0
+        if inv.get("reset"):                             # an existing login: new password + new 2FA key
+            if db.one("SELECT 1 FROM owners WHERE username = ?", (username,)) is None:
+                raise go("/login?e=That+login+doesn't+exist+any+more")
+            db.run("UPDATE owners SET password_hash = ?, totp_secret = ? WHERE username = ?",
+                   (hash_password(password), totp, username))
+            passkeys.remove_user(username)
+            stamp = end_logins(username)
+            db.audit(f"owner:{username}", "owner.reset", detail=f"link by {inv.get('by', '')}, from {ip}")
+        elif db.one("SELECT 1 FROM owners WHERE lower(username) = ?", (username.lower(),)):
+            raise go("/login?e=That+username+exists+already")
+        else:
+            role = inv.get("role") if inv.get("role") in ROLES else "owner"
+            db.run("INSERT INTO owners (username, password_hash, totp_secret, role) VALUES (?, ?, ?, ?)",
+                   (username, hash_password(password), totp, role))
+            db.audit(f"owner:{username}", "owner.create", detail=f"{role}, invited by {inv.get('by', '')} from {ip}")
         resp = page("Welcome", f"""<h1>✅ You're in, {esc(username)}</h1><div class=card><h2>Your 2FA key – add it now</h2>
 <p>Authenticator app → add account → enter key manually (time-based, 6 digits):</p><p><code
 style='font-size:1.2rem'>{esc(totp)}</code></p><p class=muted>Or open: <code>{esc(otpauth_uri(totp, username,
 'RCE SaaS owner'))}</code></p><p>You need it with your password for every normal login – or create a passkey under
 Settings.</p></div><p><a href={P}/>Open the owner panel</a></p>""")
-        sess.issue(resp, f"o:{username}", request, path=P or "/")
+        sess.issue(resp, f"o:{username}", request, path=P or "/", at=stamp + 1 if stamp else None)
         return resp
 
     def settings_form(request, msg: str = "") -> web.Response:
@@ -2233,6 +2399,7 @@ Settings.</p></div><p><a href={P}/>Open the owner panel</a></p>""")
         return page("Settings", f"""<p><a href={P}/>← owner panel</a></p><h1>⚙️ Settings</h1>{warn}
 {f'<p class=muted>{msg}</p>' if msg else ''}<p class=muted>Saved encrypted in the control plane's database; they win over
 /etc/rce-saas.env. The master key and the session secret stay in that file only.</p>
+<p><a class=btn href={P}/account>🔑 Change my password / 2FA key</a></p>
 {passkey_card(request, owner(request))}
 <form method=post action={P}/settings>{hidden(request)}{body}<button>Save</button></form>
 <div class=card><h2>☁️ Set up Cloudflare (every website through one tunnel)</h2><p class=muted>Paste a Cloudflare API
@@ -2373,6 +2540,10 @@ suggested it gets a notice in the channel within a minute.</p><p>{tabs}</p>
                     web.get("/owners", owners_get), web.post("/owners/invite", owner_invite),
                     web.post(r"/owners/invites/{key:[0-9a-f]{16}}/cancel", invite_cancel),
                     web.post(r"/owners/{name:[A-Za-z0-9_.-]{3,32}}/remove", owner_remove),
+                    web.post(r"/owners/{name:[A-Za-z0-9_.-]{3,32}}/password", owner_set_password),
+                    web.post(r"/owners/{name:[A-Za-z0-9_.-]{3,32}}/reset", owner_reset_link),
+                    web.get("/account", account_get), web.post("/account/password", account_password),
+                    web.post("/account/2fa", account_2fa),
                     web.get("/invite/{token}", invite_page), web.post("/invite/{token}", invite_use),
                     web.get("/settings", settings_page), web.post("/settings", settings_save),
                     web.post("/cloudflare", cloudflare_setup), web.post("/paypal-test", paypal_test),
