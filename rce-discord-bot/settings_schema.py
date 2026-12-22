@@ -446,7 +446,8 @@ FIELDS: list[Field] = [
     Field("ABUSE_EXEMPT_ROLE_IDS", "Allowed Discord roles (owner, co-owner)", "abuse", "ids", pick="role",
           help="Members with one of these roles may spawn – the bot knows their in-game name from /link."),
     Field("ABUSE_EXEMPT_PLAYERS", "Allowed in-game names", "abuse", placeholder="e.g. MyGamertag, CoOwnerPSN",
-          help="Comma-separated, upper/lower case doesn't matter. Works without linking – put the owner's name here."),
+          help="The names exactly as in the game, separated by commas; upper/lower case doesn't matter. Works without "
+               "linking – put the owner's name here."),
     Field("ABUSE_ITEMS", "Forbidden items", "abuse", placeholder="rocket,c4,timed explosive,explosive.timed",
           help="What may NOT be spawned with the admin panel – everything else is allowed. Comma-separated words "
                "matched in the spawned item's name, e.g. rocket,c4,explosive.timed,satchel,ak47,m249 (rocket "
@@ -465,7 +466,9 @@ FIELDS: list[Field] = [
                "empty = don't teleport."),
     Field("ABUSE_KILL_DELAY", "Wait before the kill (seconds)", "abuse", "int", placeholder="10",
           help="Seconds to wait after the teleport before the kill command runs (0 = kill right away). Max 300."),
-    Field("ABUSE_KILL_COMMAND", "Kill command", "abuse", placeholder='global.killplayer "{name}"'),
+    Field("ABUSE_KILL_COMMAND", "Kill command", "abuse", placeholder='global.killplayer "{name}"',
+          help="{name} = player, empty or - = don't kill. The default teleport (999,999,999) kills too – empty that "
+               "field as well if nobody should die."),
     Field("ABUSE_AFTER_KILL_COMMANDS", "Commands right after the kill", "abuse", placeholder="-",
           help="Run automatically right after the kill, separated by ; – {name} = player. Default: nothing."),
     Field("ABUSE_APPROVAL_COMMANDS", "Commands only after staff approval", "abuse",

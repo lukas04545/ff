@@ -24,8 +24,9 @@ from typing import TYPE_CHECKING
 import discord
 from discord.ext import commands
 
+from config import player_key
 from rce.rcon_client import RconError
-from utils import is_admin, safe_md, sanitize_player_name
+from utils import is_admin, safe_code, safe_md, sanitize_player_name
 
 if TYPE_CHECKING:
     from bot import RceBot
@@ -123,6 +124,10 @@ class AbuseGuard(commands.Cog):
             if cfg.abuse_loop_seconds <= 0 or not cfg.abuse_loop_commands:
                 self.stop_loop(key, "the loop was switched off in the settings")
                 return
+            reason = await self.exempt(data["player"])
+            if reason:                                       # put on the allowed list since then
+                self.stop_loop(key, f"now allowed: {reason}")
+                return
             results = await self._run_all(cfg.abuse_loop_commands, sanitize_player_name(data["player"]))
             loops = self._saved_loops()
             if key not in loops:
@@ -168,7 +173,7 @@ class AbuseGuard(commands.Cog):
         cfg = self.bot.config
         times = f"{cfg.abuse_loop_times} times" if cfg.abuse_loop_times else "until stopped"
         text = (f"🔁 Loop for **{safe_md(player)}**: every {cfg.abuse_loop_seconds}s "
-                + ", ".join(f"`{safe_md(t.format(name=sanitize_player_name(player)))}`"
+                + ", ".join(f"`{safe_code(t.format(name=sanitize_player_name(player)))}`"
                             for t in cfg.abuse_loop_commands) + f" – {times}.")
         try:
             msg = await channel.send(text, view=LoopView(self), allowed_mentions=discord.AllowedMentions.none())
@@ -209,12 +214,19 @@ class AbuseGuard(commands.Cog):
 
     async def exempt(self, player: str) -> str | None:
         """Why this player may spawn (or None)."""
+        return (await self._check(player))[0]
+
+    async def _check(self, player: str) -> tuple[str | None, str]:
+        """(why this player may spawn or None, why they may not) – the second one is shown in the alert."""
         cfg = self.bot.config
-        if player.lower() in cfg.abuse_exempt_players:
-            return "allowed in-game name"
+        if player_key(player) in cfg.abuse_exempt_players:
+            return "allowed in-game name", ""
+        no_name = "the name isn't in “Allowed in-game names”"
+        if not cfg.abuse_exempt_role_ids:
+            return None, f"{no_name} and no allowed Discord roles are set"
         user_id = self.bot.db.player_owner(player)
-        if user_id is None or not cfg.abuse_exempt_role_ids:
-            return None
+        if user_id is None:
+            return None, f"{no_name} and the player isn't linked to a Discord account"
         guild = (self.bot.get_guild(cfg.guild_id) if cfg.guild_id else None) or \
             (self.bot.guilds[0] if self.bot.guilds else None)
         member = guild.get_member(user_id) if guild else None
@@ -227,8 +239,10 @@ class AbuseGuard(commands.Cog):
         allowed = roles & set(cfg.abuse_exempt_role_ids)
         if allowed:
             role = guild.get_role(next(iter(allowed)))
-            return f"Discord role {role.name if role else next(iter(allowed))}"
-        return None
+            return f"Discord role {role.name if role else next(iter(allowed))}", ""
+        if member is None:
+            return None, f"{no_name} and the linked Discord account wasn't found on the Discord server"
+        return None, f"{no_name} and the linked Discord account has none of the allowed roles"
 
     @commands.Cog.listener()
     async def on_rce_admin_action(self, ev) -> None:
@@ -287,6 +301,8 @@ class AbuseGuard(commands.Cog):
         since = self._await_respawn.pop(key, None)
         if since is None or time.monotonic() - since > RESPAWN_WAIT:
             return
+        if await self.exempt(ev.player.strip()):
+            return                                           # put on the allowed list since then
         name = sanitize_player_name(ev.player.strip())
         results = await self._run_all(self.bot.config.abuse_on_respawn_commands, name)
         text = " · ".join(f"{c} → {r}" for c, r in results)
@@ -378,19 +394,24 @@ class AbuseGuard(commands.Cog):
             pre.append(cfg.abuse_teleport_command)
         results = await self._run_all(pre, name)
         # Then wait (so the teleport takes effect) before the kill command.
-        if cfg.abuse_kill_delay > 0:
+        if cfg.abuse_kill_delay > 0 and (cfg.abuse_kill_command or cfg.abuse_after_kill_commands):
             await asyncio.sleep(cfg.abuse_kill_delay)
-        results += await self._run_all((cfg.abuse_kill_command,), name)
+        if cfg.abuse_kill_command:
+            results += await self._run_all((cfg.abuse_kill_command,), name)
         if cfg.abuse_after_kill_commands:
             await asyncio.sleep(1)       # let the kill go through first
             results += await self._run_all(cfg.abuse_after_kill_commands, name)
         if cfg.abuse_on_respawn_commands:
             self._await_respawn[name.lower()] = time.monotonic()
         what = f"{amount:g} × {item}" if amount else item
+        done = "admin removed"
         if cfg.abuse_teleport_command:
-            done = f"admin removed, teleported away, killed in-game after {cfg.abuse_kill_delay}s"
-        else:
-            done = "admin removed, killed in-game"
+            done += ", teleported away"
+        if cfg.abuse_kill_command:
+            done += ", killed in-game" + (f" after {cfg.abuse_kill_delay}s" if cfg.abuse_teleport_command else "")
+        why_not = (await self._check(player))[1]
+        if why_not:
+            done += f" – not allowed because {why_not}"
         if cfg.abuse_on_respawn_commands:
             done += " – on respawn: " + ", ".join(t.split(" ")[0] for t in cfg.abuse_on_respawn_commands)
         failed = [c for c, r in results if r.startswith("failed:")]
@@ -405,7 +426,7 @@ class AbuseGuard(commands.Cog):
         log.warning("Admin abuse: %s spawned %s – %s.", player, what, done)
         self.bot.audit(f"🚨 **{safe_md(player)}** spawned **{safe_md(what)}** without permission – {safe_md(done)}")
         looping = self.start_loop(player)
-        await self._alert(player, what, results, case_id, looping)
+        await self._alert(player, what, results, case_id, looping, why_not)
         multi = getattr(self.bot, "get_cog", lambda _: None)("MultiServer")
         if multi is not None:
             multi.broadcast_abuse(player, what)     # one protection for every server: admin goes there too
@@ -422,8 +443,8 @@ class AbuseGuard(commands.Cog):
                               description=f"**{safe_md(row['player'])}** received **{safe_md(row['what'])}**.")
         if row["done"]:
             embed.add_field(name="Done automatically", inline=False, value="\n".join(
-                f"`{safe_md(line)}`" for line in row["done"].splitlines())[:1024])
-        commands_text = ", ".join(f"`{t.format(name=sanitize_player_name(row['player']))}`"
+                f"`{safe_code(line)}`" for line in row["done"].splitlines())[:1024])
+        commands_text = ", ".join(f"`{safe_code(t.format(name=sanitize_player_name(row['player'])))}`"
                                   for t in cfg.abuse_approval_commands) or "–"
         if status == "pending":
             embed.add_field(name="⏳ Waiting for staff", inline=False,
@@ -471,7 +492,7 @@ class AbuseGuard(commands.Cog):
             log.debug("Case message not updated: %s", exc)
 
     async def _alert(self, player: str, what: str, results: list[tuple[str, str]], case_id: int | None,
-                     looping: bool = False) -> None:
+                     looping: bool = False, why_not: str = "") -> None:
         cfg = self.bot.config
         channel_id = cfg.alert_channel_id or cfg.admin_log_channel_id
         channel = self.bot.get_channel(channel_id) if channel_id else None
@@ -483,7 +504,11 @@ class AbuseGuard(commands.Cog):
             embed, view = discord.Embed(title="🚨 Raid items spawned without permission", colour=discord.Colour.dark_red(),
                                         description=f"**{safe_md(player)}** received **{safe_md(what)}**."), None
             embed.add_field(name="Done automatically", inline=False, value="\n".join(
-                f"`{safe_md(cmd)}` → {safe_md(reply[:150])}" for cmd, reply in results)[:1024])
+                f"`{safe_code(cmd)}` → {safe_md(reply[:150])}" for cmd, reply in results)[:1024])
+        if why_not:
+            embed.add_field(name="Why they weren't allowed", inline=False, value=(
+                f"{why_not[0].upper()}{why_not[1:]}. To allow this player, add `{safe_code(player)}` under ⚙️ Settings "
+                "→ 🛡️ Admin abuse protection → **Allowed in-game names**.")[:1024])
         roles = [discord.Object(r) for r in cfg.alert_role_ids]
         kwargs = {"view": view} if view else {}
         try:

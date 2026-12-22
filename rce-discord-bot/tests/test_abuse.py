@@ -78,7 +78,7 @@ def test_rogue_admin_is_punished_once(guard):
     case = guard.bot.db.abuse_cases()[0]
     assert case["status"] == "pending" and case["player"] == "RogueAdmin" and case["message_id"] == 777
     content, embed = guard.alerts[0]
-    assert "Waiting for staff" in [f.name for f in embed.fields][-2] and isinstance(guard.views[0], CaseView)
+    assert any("Waiting for staff" in f.name for f in embed.fields) and isinstance(guard.views[0], CaseView)
     # Respawn of someone else: nothing; respawn of the punished player: global.sleep once
     asyncio.run(guard.cog.on_rce_respawn(lp.parse_line("Innocent [SCARLETT] has entered the game")))
     asyncio.run(guard.cog.on_rce_respawn(lp.parse_line("RogueAdmin [SCARLETT] has entered the game")))
@@ -95,7 +95,7 @@ def test_rogue_admin_is_punished_once(guard):
     del guard.sent[4:]
     content, embed = guard.alerts[0]
     assert content == "<@&42>" and "3 × Rocket" in embed.description
-    assert "Removed" in embed.fields[0].value and "<@7>" in embed.fields[-1].value
+    assert "Removed" in embed.fields[0].value and any("<@7>" in f.value for f in embed.fields)
     spawn(guard, "[ServerVar] giving RogueAdmin 3 x Rocket")                       # second stack of the same spawn
     assert len(guard.sent) == 4
     spawn(guard, "[ServerVar] giving Someone 1 x Timed Explosive Charge")          # C4
@@ -329,3 +329,45 @@ def test_the_punishment_can_loop_like_the_rcon_repeater(guard, monkeypatch):
         assert len(guard.sent) == after                                  # really stopped
         assert not restarted.stop_loop("badguy", "again")
     asyncio.run(forever())
+
+
+@pytest.mark.parametrize("listed", ["BANGER-_-DRAGON", "Boss, banger-_-dragon", r"BANGER-\_-DRAGON", '"BANGER-_-DRAGON"',
+                                    "Boss;BANGER-_-DRAGON", "Boss\nBANGER-_-DRAGON", " BANGER-_-DRAGON\u200b "])
+def test_allowed_names_match_however_they_were_typed(guard, monkeypatch, listed):
+    from config import _player_names
+    monkeypatch.setenv("ABUSE_EXEMPT_PLAYERS", listed)
+    guard.cfg.abuse_exempt_players = _player_names("ABUSE_EXEMPT_PLAYERS")
+    spawn(guard, "[ServerVar] giving BANGER-_-DRAGON 10 x Timed Explosive Charge")
+    assert guard.sent == [] and "allowed in-game name" in guard.audit[-1]
+    spawn(guard, "[ServerVar] giving BANGER-DRAGON 10 x Timed Explosive Charge")       # someone else
+    assert guard.sent
+
+
+def test_alert_says_why_and_shows_the_real_name(guard):
+    guard.bot.db.link_player(9, "BANGER-_-DRAGON")
+    spawn(guard, "[ServerVar] giving BANGER-_-DRAGON 10 x Timed Explosive Charge")
+    fields = {f.name: f.value for f in guard.alerts[0][1].fields}
+    assert 'removeowner "BANGER-_-DRAGON"' in fields["Done automatically"]
+    assert "wasn't found" in fields["Why they weren't allowed"] and "`BANGER-_-DRAGON`" in fields["Why they weren't allowed"]
+
+
+def test_no_kill_command_and_allowed_before_the_respawn(guard):
+    guard.cfg.abuse_kill_command = ""
+    spawn(guard, "[ServerVar] giving RogueAdmin 3 x Rocket")
+    assert "" not in guard.sent and not any("killplayer" in c for c in guard.sent) and "killed" not in guard.audit[0]
+    guard.cfg.abuse_exempt_players = frozenset({"rogueadmin"})
+    before = list(guard.sent)
+    asyncio.run(guard.cog.on_rce_respawn(SimpleNamespace(player="RogueAdmin")))
+    assert guard.sent == before
+
+
+def test_loop_stops_once_the_player_is_allowed(guard, monkeypatch):
+    monkeypatch.setattr("cogs.abuse.LOOP_MIN_SECONDS", 0)
+    guard.cfg.abuse_loop_seconds, guard.cfg.abuse_loop_commands = 0.01, ('global.killplayer "{name}"',)
+
+    async def run():
+        guard.cog.start_loop("RogueAdmin")
+        guard.cfg.abuse_exempt_players = frozenset({"rogueadmin"})
+        await asyncio.sleep(0.1)
+    asyncio.run(run())
+    assert guard.sent == [] and guard.cog.loops() == []
