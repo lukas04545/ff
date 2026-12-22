@@ -270,6 +270,9 @@ The bot builds everything by itself and repairs it at every start: roles, catego
     * `#hq-overview`: customers, subscriptions, servers, live bots/players, the version, and *Check for updates* /
       *Install update for ALL servers* (asks again).
     * `#hq-ai`: the management AI for any server, e.g. `#12 list the emote binds` (Support and Admin can type).
+    * `#hq-control`: the **HQ AI** (HQ Admin only), see below.
+    * `#hq-reports`: a daily report (first refresh after 08:00 UTC): customers, payments, what ends within 7 days,
+      servers that need attention, new suggestions, updates.
     * `#hq-alerts`: new customers and servers, crashes, bots offline/back, RCON lost/back, late payments.
     * `#hq-audit`: every action from the portal, the owner panel and HQ (Admin only).
     * `#hq-staff`: the staff role panel (Admin only).
@@ -283,7 +286,23 @@ The bot builds everything by itself and repairs it at every start: roles, catego
   aren't edited.
 * **The bot itself:** it leaves any other Discord server it's added to, and refuses to run with the shared bot's token.
 * **Actions:** every one goes through the same code as the owner panel (`actions.py`) and is audited as
-  `discord:<user id>`. Remove and purge stay in the owner panel only.
+  `discord:<user id>`. Remove and purge have no button here: owner panel, or the HQ AI (platform owner only).
+* **HQ AI** (`hq_ai.py`, `#hq-control`): write what you need in plain words. Its tools:
+  * *Owner panel:* numbers, customers (create, suspend, remove), packages, paid days, trials, comp, slots, add-ons,
+    servers (create, restart, suspend, remove, purge, RCON reset, shared bot, address, domains, playground),
+    sign-in and password links, IP bans, suggestions, updates, the audit log and a few harmless settings
+    (`hq_ai.SETTINGS`).
+  * *Customers' panels:* `ask_server` passes a request to one, several or all servers' own management AI.
+  * *This Discord:* create / change / delete channels, categories and roles, give roles, post messages and polls,
+    clear messages, kick / ban / time out. For these the bot also needs *Manage Messages*, *Kick*, *Ban* and
+    *Moderate Members* (or Administrator in this private server).
+  * **Confirmation:** everything important waits up to 3 minutes for a ✅ click by the person who asked, on a card
+    written by the code. Creating channels / roles, restarting or reactivating a server and suggestion statuses don't.
+  * **Owner-only tools** (`hq_ai.OWNER_ONLY`: money, packages, customer accounts, deleting, links, IP bans, staff,
+    updates, settings) work only for `CP_HQ_ADMIN_IDS` and the Discord server's owner – the HQ Admin role isn't enough.
+  * **Never possible:** passwords, tokens, API keys, owner accounts, 2FA, Cloudflare. New passwords and links are
+    shown only to the person who clicked ✅, never to the AI. New roles have no permissions; roles with staff
+    permissions can't be given; HQ's own channels and roles are protected; no @everyone, @here or role pings.
 * **Risky AI actions:** they first come back as "not done" with an *Allow risky actions and run again* button
   (HQ Admin only).
 

@@ -8,6 +8,9 @@ The shared bot of every server (or, with CP_HQ_BOT_TOKEN, a bot of its own) buil
     #hq-overview     numbers, update status, [Check for updates] [Install update for ALL servers]
     #hq-ai           the management AI for any server: "#12 list the emote binds"; "#all …" or "… on all servers"
                      sends it to every active server (each one's own AI does it there) and answers with one summary
+    #hq-control      the HQ AI (hq_ai.py, HQ Admin only): everything from the owner panel, every customer's panel
+                     and this Discord's channels, roles, messages and members – important actions wait for a ✅
+    #hq-reports      a daily report: new customers, payments, what ends soon, servers with problems
     #hq-alerts       new customers/servers, crashes, bots offline, RCON lost, late payments
     #hq-audit        every action from the portal, the owner panel and here (HQ Admin only)
     #hq-staff        give or take the HQ roles with a user picker (HQ Admin only)
@@ -24,7 +27,8 @@ The shared bot of every server (or, with CP_HQ_BOT_TOKEN, a bot of its own) buil
 Who can use it: the HQ roles above; CP_HQ_ADMIN_IDS (user ids), CP_HQ_ADMIN_ROLE_ID and the HQ server's owner always
 count as HQ Admin. Everyone else is ignored (and every channel is hidden from @everyone). The bot creates and repairs
 the roles, categories, channels and their permissions by itself at every start. The bot leaves any other Discord server it's added
-to. Every action is in the audit log as "discord:<user id>". Destructive ones (remove, purge) stay in the owner panel.
+to. Every action is in the audit log as "discord:<user id>". Destructive ones (remove, purge) have no
+button here: the owner panel, or the HQ AI for the platform owner (it asks first).
 Risky management-AI actions (console commands, deleting …) only run after an extra "Allow and run again" click.
 """
 from __future__ import annotations
@@ -40,7 +44,7 @@ from typing import Awaitable, Callable
 
 import discord
 
-from control_plane import actions, billing, features, hq_ideas, hq_tickets, manage_ai, provisioning, slots, updates
+from control_plane import actions, billing, features, hq_ai, hq_ideas, hq_tickets, manage_ai, provisioning, slots, updates
 from control_plane.crypto import SecretBox
 from control_plane.db import DB
 from control_plane.settings import Settings
@@ -50,6 +54,8 @@ log = logging.getLogger("cp.hq")
 HQ_CATEGORY, CUSTOMER_CATEGORY = "🛠 RCE HQ", "👥 Customers"
 OVERVIEW_CHANNEL, AI_CHANNEL = "hq-overview", "hq-ai"
 ALERTS_CHANNEL, AUDIT_CHANNEL, STAFF_CHANNEL = "hq-alerts", "hq-audit", "hq-staff"
+CONTROL_CHANNEL, REPORTS_CHANNEL = "hq-control", "hq-reports"
+REPORT_HOUR = 8                                       # UTC: the daily report is posted at the first refresh after it
 CHANNELS_PER_CATEGORY = 50
 REFRESH_EVERY = 60
 NONE, VIEWER, SUPPORT, ADMIN = 0, 1, 2, 3
@@ -63,6 +69,9 @@ CHANNELS = {
     OVERVIEW_CHANNEL: ("Numbers, version and updates.", {"viewer": "read", "support": "read", "admin": "read"}),
     AI_CHANNEL: ("The management AI for any server: '#12 list the emote binds'.",
                  {"viewer": "read", "support": "write", "admin": "write"}),
+    CONTROL_CHANNEL: ("The HQ AI: customers, servers, packages, every customer's panel, and this Discord. Just write "
+                      "what you need.", {"admin": "write"}),
+    REPORTS_CHANNEL: ("A daily report about the platform.", {"viewer": "read", "support": "read", "admin": "read"}),
     ALERTS_CHANNEL: ("New customers and servers, crashes, bots offline, RCON lost, late payments.",
                      {"viewer": "read", "support": "read", "admin": "read"}),
     AUDIT_CHANNEL: ("Every action from the portal, the owner panel and this Discord.", {"admin": "read"}),
@@ -112,6 +121,9 @@ class HQ:
         self.history: dict[tuple[int, int], list[dict]] = {}       # (channel, server) -> AI conversation
         self.ticket_history: dict[int, list[dict]] = {}            # ticket channel -> the assistant's conversation
         self.idea_history: dict[int, list[dict]] = {}              # suggestions channel -> recent chat with the AI
+        self.control_history: dict[int, list[dict]] = {}           # #hq-control -> the HQ AI's conversation
+        self.confirms: dict[str, tuple[int, asyncio.Future]] = {}  # token -> (who may click, the click)
+        self._busy: set[int] = set()                               # channels where the HQ AI is working
         self._ai = None                                            # DeepSeek client for the ticket assistant
         self.retries: dict[str, tuple[int, int, str]] = {}         # token -> (channel, server, text)
         self.waiting: dict[int, str] = {}                          # channel -> the question that waits for "#<id>"
@@ -145,6 +157,11 @@ class HQ:
 
     def is_admin(self, user) -> bool:
         return self.level(user) >= ADMIN
+
+    def is_owner(self, user) -> bool:
+        """The platform owner: CP_HQ_ADMIN_IDS or this Discord's owner – a role (which others could hand out) isn't
+        enough for the HQ AI's owner-only tools."""
+        return self.is_admin(user) and (user.id in self.settings.hq_admin_ids or user.id == user.guild.owner_id)
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -464,6 +481,57 @@ class HQ:
                 + (f" c#{r['customer_id']}" if r["customer_id"] else "") + (f" s#{r['server_id']}" if r["server_id"] else "")
                 + (f" – {discord.utils.escape_markdown(str(r['detail']))[:200]}" if r["detail"] else "") for r in rows]
 
+    def report_lines(self, now: float | None = None) -> list[str]:
+        """The platform today: numbers, the last 24 hours, what ends soon and which servers need attention."""
+        now = now or time.time()
+        since = int(now - 86400)
+        def md(text) -> str:
+            return discord.utils.escape_mentions(discord.utils.escape_markdown(str(text)))
+        custs = self.db.q("SELECT id, email, created_at FROM customers WHERE status != 'deleted' ORDER BY id")
+        info = {c["id"]: billing.summary(self.db, c["id"], now) for c in custs}
+        servers = self.db.q("SELECT s.id, s.name, s.status, h.process, h.discord_ready, h.rcon_connected, "
+                            "h.players_online, h.error FROM servers s LEFT JOIN health h ON h.server_id = s.id "
+                            "WHERE s.status != 'deleted' ORDER BY s.id")
+        active = [s for s in servers if s["status"] == "active"]
+        out = [f"👥 **{len(custs)}** customers, **{sum(1 for i in info.values() if i['running'])}** running · 🖥️ "
+               f"**{len(active)}** of {len(servers)} servers active · 🎮 "
+               f"**{sum(int(s['players_online'] or 0) for s in active)}** players now"]
+        new = [c for c in custs if c["created_at"] >= since]
+        out.append("🆕 New customers (24 h): " + (", ".join(f"#{c['id']} {md(c['email'])}" for c in new[:15]) or "none"))
+        paid = self.db.q("SELECT amount, currency FROM paypal_payments WHERE status = 'paid' AND paid_at >= ?", (since,))
+        sums: dict[str, float] = {}
+        for p in paid:
+            sums[p["currency"].upper()] = sums.get(p["currency"].upper(), 0) + float(p["amount"] or 0)
+        out.append("💶 PayPal payments (24 h): " + (" + ".join(f"{v:.2f} {k}" for k, v in sums.items()) or "none"))
+        soon = [c for c in custs if info[c["id"]]["running"] and info[c["id"]]["ends"]
+                and info[c["id"]]["ends"] - now < 7 * 86400]
+        if soon:
+            out.append("⏳ Ends within 7 days: " + ", ".join(
+                f"#{c['id']} {md(c['email'])} (<t:{int(info[c['id']]['ends'])}:R>)" for c in soon[:20]))
+        bad = []
+        for s in active:
+            why = ("process " + s["process"] if s["process"] in ("crashed", "crashloop") else
+                   "bot offline" if not s["discord_ready"] else
+                   "" if s["rcon_connected"] or "switched off" in (s["error"] or "") else "no RCON")
+            if why:
+                bad.append(f"#{s['id']} {md(s['name'])} ({why})")
+        out.append("⚠️ Needs attention: " + ", ".join(bad[:25]) if bad else "✅ Every active server is fine")
+        ideas = self.db.one("SELECT COUNT(*) AS n FROM suggestions WHERE status = 'new'")["n"]
+        if ideas:
+            out.append(f"💡 {ideas} new suggestion(s) to look at")
+        if updates.status(self.db).get("available"):
+            out.append("⬆️ A bot update is available")
+        return out
+
+    async def _daily_report(self, channel) -> None:
+        now = time.gmtime()
+        today = time.strftime("%Y-%m-%d", now)
+        row = self.db.one("SELECT value FROM settings_kv WHERE key = 'hq_report_day'")
+        if now.tm_hour < REPORT_HOUR or (row and row["value"] == today):
+            return
+        self.db.run("INSERT OR REPLACE INTO settings_kv (key, value) VALUES ('hq_report_day', ?)", (today,))
+        await self._post(channel, [f"## 📈 Daily report – {today}", *self.report_lines()])
+
     async def _post(self, channel, lines: list[str]) -> None:
         text = ""
         for line in lines:
@@ -519,6 +587,7 @@ class HQ:
             except discord.HTTPException as exc:
                 log.warning("HQ suggestions: %s", exc)
             await self._post(chans[ALERTS_CHANNEL], self.alerts())
+            await self._daily_report(chans[REPORTS_CHANNEL])
             await self._post(chans[AUDIT_CHANNEL], self.audit_lines())
 
     async def refresh_customer(self, cid: int, guild=None) -> None:
@@ -539,6 +608,9 @@ class HQ:
         parts = cid_.split(":")
         if parts[1] == "t":                            # customer tickets: for everyone in the HQ Discord
             await self.ticket_button(interaction, parts)
+            return
+        if parts[1] == "x":                            # ✅ / ✖️ under a card of the HQ AI
+            await self._confirm_click(interaction, parts[2], parts[3] == "yes")
             return
         need = NEEDS.get(tuple(parts[1:3]), ADMIN)
         have = self.level(interaction.user)
@@ -718,9 +790,12 @@ class HQ:
             return
         if self.level(message.author) < SUPPORT:              # viewers read, they don't ask
             return
-        if not (self._is_ai_channel(message.channel) or self.channel_customer(message.channel.id) is not None):
+        if not (self._is_ai_channel(message.channel) or self._is_control_channel(message.channel) or self.channel_customer(message.channel.id) is not None):
             return
         if not (message.content or "").strip():
+            return
+        if self._is_control_channel(message.channel):         # the HQ AI for the whole platform
+            await self.control_message(message)
             return
         if ALL_SERVERS.search(message.content or ""):
             await self._ask_all(message.channel, message.author, message.content or "", allow_risky=False,
@@ -731,6 +806,98 @@ class HQ:
             await message.reply(problem, mention_author=False)
             return
         await self._ask(message.channel, message.author, sid, text, allow_risky=False, reply_to=message)
+
+    # ------------------------------------------------------------------ the HQ AI (hq_ai.py)
+
+    def _is_control_channel(self, channel) -> bool:
+        return getattr(channel, "name", "") == CONTROL_CHANNEL and getattr(getattr(channel, "category", None), "name",
+                                                                              "") == HQ_CATEGORY
+
+    async def _confirm(self, channel, user, text: str):
+        """Posts a card with ✅ / ✖️ that only `user` can click. Returns their click (the interaction) or None."""
+        token, fut = secrets.token_hex(8), asyncio.get_running_loop().create_future()
+        self.confirms[token] = (user.id, fut)
+        view = discord.ui.View(timeout=None)
+        view.add_item(discord.ui.Button(label="Do it", emoji="✅", style=discord.ButtonStyle.success,
+                                        custom_id=f"hq:x:{token}:yes"))
+        view.add_item(discord.ui.Button(label="Cancel", emoji="✖️", custom_id=f"hq:x:{token}:no"))
+        view.stop()
+        if len(text) > 4000:                           # never hide a part of what they confirm
+            text = text[:3900] + f"\n… **and {len(text) - 3900} more characters that don't fit here**"
+        embed = discord.Embed(title="Please confirm", description=text, color=COLORS["warn"])
+        msg = await channel.send(embed=embed, view=view)
+        try:
+            ok, click = await asyncio.wait_for(fut, hq_ai.CONFIRM_SECONDS)
+        except asyncio.TimeoutError:
+            ok, click = False, None
+        finally:
+            self.confirms.pop(token, None)
+        embed.title = "✅ Confirmed" if ok else "✖️ Cancelled" if click is not None else "⌛ Not confirmed in time"
+        embed.colour = discord.Colour(COLORS["ok"] if ok else 0x95A5A6)
+        try:
+            await msg.edit(embed=embed, view=None)
+        except discord.HTTPException:
+            pass
+        return click if ok else None
+
+    async def _confirm_click(self, interaction, token: str, yes: bool) -> None:
+        who, fut = self.confirms.get(token, (0, None))
+        if fut is None or fut.done():
+            await interaction.response.send_message("That's too old – ask again.", ephemeral=True)
+        elif interaction.user.id != who or not self.is_admin(interaction.user):
+            await interaction.response.send_message("Only the person who asked can confirm this.", ephemeral=True)
+        else:
+            await interaction.response.defer()
+            if not fut.done():
+                fut.set_result((yes, interaction))
+
+    async def control_message(self, message) -> None:
+        from support.deepseek import DeepSeekError
+        channel, user, text = message.channel, message.author, message.content or ""
+        if not self.is_admin(user):
+            return
+        client = self._ticket_ai()
+        if client is None:
+            await message.reply("The HQ AI needs the DeepSeek key – owner panel → Settings → AI.", mention_author=False)
+            return
+        if channel.id in self._busy:
+            await message.reply("I'm still on the last request – answer its card or wait a moment.", mention_author=False)
+            return
+
+        async def confirm(what: str):
+            return await self._confirm(channel, user, what)
+
+        async def private(click, what: str) -> None:
+            await click.followup.send(what, ephemeral=True)
+        tools = hq_ai.Tools(self, user, confirm=confirm, private=private)
+        hist = self._load_hist(self.control_history, channel.id, f"hq_control_hist:{channel.id}")
+        self._busy.add(channel.id)
+        try:
+            async with channel.typing():
+                reply = await hq_ai.answer(client, tools, hist, text)
+        except DeepSeekError as exc:
+            log.warning("HQ AI: %s", exc)
+            reply = "⚠️ The AI can't answer right now – try again in a minute."
+        except Exception:
+            log.exception("HQ AI failed")
+            reply = "⚠️ Something went wrong – the control plane's log has the details."
+        finally:
+            self._busy.discard(channel.id)
+        self.db.audit(f"discord:{user.id}", "hq_ai.request", detail=f"{text[:200]} → {', '.join(tools.done) or 'no changes'}")
+        name = getattr(user, "display_name", None) or getattr(user, "name", None) or user.id
+        hist += [{"role": "user", "content": f"{name}: {text[:1900]}"},
+                 {"role": "assistant", "content": reply + (f"\n[done: {' · '.join(tools.done)}]" if tools.done else "")}]
+        del hist[:-24]
+        self._save_hist(f"hq_control_hist:{channel.id}", hist)
+        body = reply + ("\n-# ✅ " + discord.utils.escape_mentions(" · ".join(tools.done))[:900] if tools.done else "")
+        for i, part in enumerate(_chunks(body)):
+            if i == 0:
+                await message.reply(part, mention_author=False)
+            else:
+                await channel.send(part)
+        if tools.restart_after and self.restart is not None:   # after the answer is out
+            self.db.audit(f"discord:{user.id}", "control_plane.restart", detail="HQ AI")
+            asyncio.get_running_loop().call_later(2.0, self.restart)
 
     async def _ask(self, channel, user, sid: int, text: str, *, allow_risky: bool, reply_to=None) -> None:
         hist = self._load_hist(self.history, (channel.id, sid), f"hq_hist:{channel.id}:{sid}")
