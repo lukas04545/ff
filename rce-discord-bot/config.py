@@ -6,6 +6,7 @@ from environment variables or the .env file – never from the code.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -82,6 +83,18 @@ def _id_set(name: str) -> frozenset[int]:
         return frozenset(int(part) for part in raw.replace(" ", "").split(",") if part)
     except ValueError:
         raise ConfigError(f"'{name}' must be a comma-separated list of IDs.") from None
+
+
+def player_key(name: str) -> str:
+    """A player name for comparing with a list: lower case, single spaces, without the things that sneak in when a
+    name is copied – Discord's escape backslashes (BANGER-\\_-DRAGON), quotes, backticks, invisible characters."""
+    cleaned = re.sub(r"[\\\"`\u200b-\u200f\u2060\ufeff]", "", name)
+    return " ".join(cleaned.split()).lower()
+
+
+def _player_names(name: str) -> frozenset[str]:
+    """Player names separated by commas, semicolons or line breaks."""
+    return frozenset(key for part in re.split(r"[,;\r\n]", _get(name)) if (key := player_key(part)))
 
 
 def _commands(name: str, default: str) -> tuple[str, ...]:
@@ -550,7 +563,7 @@ def load_config(env_file: str | os.PathLike = ".env") -> Config:
         ai_abuse_channel_id=_int("AI_ABUSE_CHANNEL_ID"),
         ai_abuse_instructions=_get("AI_ABUSE_INSTRUCTIONS")[:3000],
         abuse_exempt_role_ids=_id_set("ABUSE_EXEMPT_ROLE_IDS"),
-        abuse_exempt_players=frozenset(p.strip().lower() for p in _get("ABUSE_EXEMPT_PLAYERS").split(",") if p.strip()),
+        abuse_exempt_players=_player_names("ABUSE_EXEMPT_PLAYERS"),
         abuse_items=tuple(k.strip().lower() for k in (_get("ABUSE_ITEMS") or
                           "rocket,c4,timed explosive,explosive.timed").split(",") if k.strip()),
         abuse_remove_admin_commands=tuple(c.strip() for c in (_get("ABUSE_REMOVE_ADMIN_COMMANDS") or
@@ -558,7 +571,7 @@ def load_config(env_file: str | os.PathLike = ".env") -> Config:
         abuse_before_kill_commands=_commands("ABUSE_BEFORE_KILL_COMMANDS", 'global.god 0 "{name}"'),
         abuse_teleport_command=_get("ABUSE_TELEPORT_COMMAND", 'global.teleportpos (999,999,999) "{name}"').strip(),
         abuse_kill_delay=max(0, min(_int("ABUSE_KILL_DELAY", 10), 300)),
-        abuse_kill_command=_get("ABUSE_KILL_COMMAND", 'global.killplayer "{name}"'),
+        abuse_kill_command=_get("ABUSE_KILL_COMMAND", 'global.killplayer "{name}"').strip("-"),   # "" or "-" = none
         abuse_after_kill_commands=_commands("ABUSE_AFTER_KILL_COMMANDS", "-"),
         abuse_approval_commands=_commands("ABUSE_APPROVAL_COMMANDS", 'entity.deleteby "{name}"'),
         abuse_on_respawn_commands=_commands("ABUSE_ON_RESPAWN_COMMANDS", 'global.sleep "{name}"'),

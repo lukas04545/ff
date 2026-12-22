@@ -1989,7 +1989,12 @@ decide in the web interface (🚩 Reports → 🚨 Admin abuse, or ⚙️ Settin
 can only be decided once; it survives restarts. Every step and the server's replies are in the admin log.
 All commands can be changed in ⚙️ Settings → 🛡️ Admin abuse protection (*Commands to remove admin / before the
 kill / teleport the abuser away / wait before the kill / kill command / right after the kill / only after staff
-approval / when they respawn*, `-` = nothing, and an empty teleport or a 0-second wait skips that step).
+approval / when they respawn*, `-` = nothing, and an empty teleport or kill command or a 0-second wait skips that step).
+
+**Someone allowed was punished?** The alert says why they weren't allowed: the name isn't in *Allowed in-game names*,
+or the linked Discord account has none of the *Allowed Discord roles*. Names are compared without upper/lower case,
+extra spaces, quotes and the backslashes Discord adds when a name is copied. Allowing a player also stops a loop
+that's still running for them.
 
 **Loop (like the RCON repeater):** *Loop: commands to repeat* (default `global.killplayer "{name}"`), *Loop: every …
 seconds* (0 = off, at least 3) and *Loop: how many times* (0 = forever). After the punishment the bot repeats those

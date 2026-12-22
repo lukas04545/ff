@@ -84,6 +84,12 @@ def safe_md(text: str) -> str:
     return discord.utils.escape_mentions(discord.utils.escape_markdown(text))
 
 
+def safe_code(text: str) -> str:
+    """Player text for inside `code`: shown exactly as it is (Discord doesn't undo escapes there, so safe_md would
+    show BANGER-\\_-DRAGON – and a name copied from that matches nobody)."""
+    return text.replace("`", "'").replace("\n", " ")
+
+
 def sanitize_player_name(name: str) -> str:
     """Player name for RCON commands: no quotes/line breaks."""
     return name.replace('"', "").replace("\n", " ").replace("\r", " ").strip()
