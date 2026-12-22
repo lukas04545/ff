@@ -117,11 +117,13 @@ def register_portal(app: web.Application, db: DB, box, settings, limiter, client
         email = str(data.get("email", "")).strip().lower()[:200]
         if limiter.hit("login:" + client_ip(request)) is not None or limiter.hit("login:" + email) is not None:
             return _err("Too many attempts – try again in a few minutes.", 429)
-        row = db.one("SELECT id, name, email, password_hash FROM customers WHERE email = ? AND status != 'deleted'",
+        row = db.one("SELECT id, name, email, password_hash, login_disabled FROM customers WHERE email = ? AND status != 'deleted'",
                      (email,))
         if row is None or not row["password_hash"] or not verify_password(str(data.get("password", "")),
                                                                          row["password_hash"]):
             return _err("Wrong login or password.", 401)
+        if row["login_disabled"]:
+            return _err("This account is switched off.", 403)
         db.audit(f"customer:{row['id']}", "customer.app_login", customer_id=row["id"])
         return web.json_response({"token": issue(db, "c", str(row["id"])), "name": row["name"] or row["email"]})
 
@@ -166,7 +168,7 @@ def register_owner(app: web.Application, db: DB, box, settings, supervisor, limi
                    client_ip) -> None:
     def who(request) -> str | None:
         sub = subject_of(db, "o", request)
-        return sub if sub and db.one("SELECT 1 FROM owners WHERE username = ?", (sub,)) else None
+        return sub if sub and db.one("SELECT 1 FROM owners WHERE username = ? AND disabled = 0", (sub,)) else None
 
     async def login(request):
         from web.totp import matching_step
@@ -180,6 +182,9 @@ def register_owner(app: web.Application, db: DB, box, settings, supervisor, limi
                 or matching_step(row["totp_secret"], str(data.get("code", ""))) is None:
             db.audit("system", "owner.login_failed", detail=f"{ip} (app)")
             return _err("Wrong login (username, password or two-factor code).", 401)
+        if row["disabled"]:
+            db.audit("system", "owner.login_failed", detail=f"{ip} (app, {row['username']} is disabled)")
+            return _err("This login is switched off.", 403)
         db.audit(f"owner:{row['username']}", "owner.login", detail=f"{ip} (Android app)")
         return web.json_response({"token": issue(db, "o", row["username"]), "name": row["username"],
                                   "role": role_of(row["username"])})

@@ -16,6 +16,8 @@
 Settings come from /etc/rce-saas.env (CP_ENV_FILE) – no need to load it by hand. Run as root, every command drops to
 the user that owns the bot folder (e.g. rcebot) after reading it, so files never end up owned by root.
   create-owner <username>      owner account for the owner panel (password + TOTP for an authenticator app)
+  security-link                one-time link to the security panel: every login of the platform (rename, password,
+                               disable) – the only way to open it
   owners                       every owner-panel login (owners and staff)
   reset-login [<username>] [--password X] [--keep-2fa] [--keep-passkeys]
                                new password + new 2FA key for one login (asks for the password; prints the key);
@@ -340,6 +342,16 @@ def cmd_login_link(args, settings: Settings) -> int:
     print(f"  http://127.0.0.1:{settings.owner_port}/once/{token}   (private: ssh -L {settings.owner_port}:127.0.0.1:"
           f"{settings.owner_port} <vps>)")
     print("Domain not working yet? Use `python3 -m control_plane setup` instead.")
+    return 0
+
+
+def cmd_security_link(args, settings: Settings) -> int:
+    from control_plane import security
+    token = security.new_link(DB(settings.db_path))
+    print("Security panel – every login of the platform (works ONCE, for 15 minutes; then open for 30 minutes):")
+    for link in _owner_links(settings, f"/security/open/{token}"):
+        print(f"  {link}")
+    print("Keep it to yourself: whoever opens it can change every password.")
     return 0
 
 
@@ -754,6 +766,7 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--reason")
     sub.add_parser("rotate-keys")
     sub.add_parser("login-link")
+    sub.add_parser("security-link")
     sb = sub.add_parser("shared-bot")
     sb.add_argument("--server", type=int, help="only this server id (default: all)")
     sb.add_argument("--guild", help="its Discord server id (default: GUILD_ID from its settings)")
@@ -801,7 +814,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     return {"init": cmd_init, "create-owner": cmd_create_owner, "grant": cmd_grant, "rotate-keys": cmd_rotate,
             "import-server": cmd_import, "addon": cmd_addon, "update": cmd_update,
-            "links": cmd_links, "login-link": cmd_login_link, "setup": cmd_setup,
+            "links": cmd_links, "login-link": cmd_login_link, "security-link": cmd_security_link,
+            "setup": cmd_setup,
             "adopt": cmd_adopt, "owners": cmd_owners, "reset-login": cmd_reset_login,
             "reset-all-logins": cmd_reset_all_logins, "cloudflare": cmd_cloudflare, "shared-bot": cmd_shared_bot}[args.cmd](args, settings)
 

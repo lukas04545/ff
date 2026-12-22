@@ -81,6 +81,8 @@ class UserStore:
     def __init__(self, path: Path) -> None:
         self.path = path
         self._users: dict[str, dict] = {}
+        self.owner_disabled = False       # the built-in "owner" login, switched off by the platform (hosted mode)
+        self.owner_session = ""           # part of the built-in login's session signature: a new value signs it out
         self._load()
 
     # ------------------------------------------------------------ File
@@ -89,6 +91,8 @@ class UserStore:
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
             users = data.get("users", {}) if isinstance(data, dict) else {}
+            self.owner_disabled = isinstance(data, dict) and data.get("owner_disabled") is True
+            self.owner_session = str(data.get("owner_session") or "") if isinstance(data, dict) else ""
             self._users = {k.lower(): v for k, v in users.items() if isinstance(v, dict) and v.get("hash")}
         except FileNotFoundError:
             self._users = {}
@@ -99,7 +103,9 @@ class UserStore:
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"users": self._users}, indent=2), encoding="utf-8")
+        tmp.write_text(json.dumps({"users": self._users, **({"owner_disabled": True} if self.owner_disabled else {}),
+                                   **({"owner_session": self.owner_session} if self.owner_session else {})},
+                                  indent=2), encoding="utf-8")
         os.replace(tmp, self.path)  # atomic: never a half-written file
 
     # ------------------------------------------------------------ Queries
@@ -118,7 +124,7 @@ class UserStore:
         user = self.get(username)
         if user is None or user.get("disabled"):
             return None
-        return user["hash"]
+        return user["hash"] + str(user.get("session") or "")
 
     def password_of(self, password: str) -> str | None:
         """Whose password this is (username) or None – the honeypot never saves a real one."""
@@ -180,6 +186,36 @@ class UserStore:
             user["disabled"] = bool(disabled)
         self._save()
         return user
+
+    def disable_owner(self, off: bool) -> None:
+        self.owner_disabled = bool(off)
+        self._save()
+
+    def rename(self, username: str, new: str) -> dict:
+        user, new = self.get(username), new.strip()
+        if user is None:
+            raise UserError("User not found.")
+        if not USERNAME_PATTERN.fullmatch(new):
+            raise UserError("Username: 3–32 characters, only letters, digits, _ . -")
+        if new.lower() == OWNER or (new.lower() != username.lower() and self.get(new)):
+            raise UserError("This username already exists.")
+        self._users.pop(username.lower())
+        user["username"] = new
+        self._users[new.lower()] = user
+        self._save()
+        return user
+
+    def sign_out(self, username: str) -> None:
+        """Ends the account's sessions; the password stays."""
+        if username.lower() == OWNER:
+            self.owner_session = secrets.token_hex(8)
+            self._save()
+            return
+        user = self.get(username)
+        if user is None:
+            raise UserError("User not found.")
+        user["session"] = secrets.token_hex(8)
+        self._save()
 
     def delete(self, username: str) -> bool:
         if self._users.pop(username.lower(), None) is None:
