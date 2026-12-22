@@ -2125,6 +2125,8 @@ servers, add the shared bot to their Discord – or, with the *own bot* add-on, 
 (own token, folder, SQLCipher database with its own key, web port and `<slug>.yourdomain.com` website), **server
 slots** that only you can unlock (enforced server-side), and an **owner panel** at
 `https://portal.yourdomain.com/management` (password + 2FA; `CP_OWNER_ALLOW_IPS` can limit it to your IPs)
+with a separate **security panel** for every login of the platform (owners, customers, every server's panel users:
+new password, rename, role, disable, sign out) that opens only with `sudo python3 -m control_plane security-link`, and
 with every customer, subscription, slot, server and its health – suspend, reactivate, restart, remove, purge;
 add-ons you switch on per customer (**own bot**, **AI features**) and **updates only from there** (tenants can't
 update themselves; one click updates everyone with a rolling restart). The **management AI** is yours: the owner

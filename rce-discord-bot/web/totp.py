@@ -90,6 +90,12 @@ class TwoFactorStore:
             if self._secrets.pop(username.lower(), None) is not None:
                 self._save()
 
+    def rename(self, old: str, new: str) -> None:
+        with self._lock:
+            if old.lower() in self._secrets:
+                self._secrets[new.lower()] = self._secrets.pop(old.lower())
+                self._save()
+
     def verify(self, username: str, code: str, now: float | None = None) -> bool:
         """Checks a login code – each code only once."""
         secret = self._secrets.get(username.lower())

@@ -572,6 +572,8 @@ class WebInterface:
         r.add_post("/api/account/password", self.change_own_password)
         r.add_get("/saas/health", self.saas_health)              # hosted mode: also while in setup mode
         r.add_post("/saas/manage", self.saas_manage)
+        r.add_get("/saas/users", self.saas_users)                # hosted: the platform's security panel
+        r.add_post("/saas/users", self.saas_users)
         r.add_get("/saas/login", self.saas_owner_login)          # hosted: the platform owner opens this panel
         r.add_get("/saas/password", self.saas_password_page)     # hosted: one-time "choose your panel password"
         r.add_post("/saas/password", self.saas_password_set)
@@ -1385,7 +1387,8 @@ class WebInterface:
         """Secret part of the signature: the owner's WEB_PASSWORD or the user's password hash.
         Changing the password (or deleting/disabling the account) ends all their sessions."""
         if username == OWNER:
-            return self.password_hash
+            return None if self.users.owner_disabled or not self.password_hash \
+                else self.password_hash + self.users.owner_session
         if username == AI_USER:
             return self._ai_key
         return self.users.session_key(username)
@@ -2431,6 +2434,81 @@ class WebInterface:
                                       allow_risky=bool(data.get("allow_risky")))
         return web.json_response(out, headers={"Cache-Control": "no-store"})
 
+    async def _set_owner_password(self, password: str) -> None:
+        hashed = await asyncio.to_thread(hash_password, password)
+        update_env(self.env_path, {"WEB_PASSWORD": hashed}, template=ENV_TEMPLATE)
+        self.ws.password = self.password_hash = hashed           # old sessions end (their signature used the old one)
+        self.password = None
+
+    async def saas_users(self, request: web.Request) -> web.Response:
+        """Hosted mode: this panel's accounts for the platform's security panel (Bearer SAAS_MANAGE_TOKEN).
+        GET = the list (never a hash); POST {action, username, …} = change one."""
+        import saas_mode
+        if not saas_mode.enabled() or not saas_mode.manage_ok(request.headers.get("Authorization", "")):
+            raise web.HTTPNotFound()
+        if request.method == "GET":
+            rows = [{"username": OWNER, "role": "owner", "builtin": True, "disabled": self.users.owner_disabled}] \
+                + self.users.list()
+            return web.json_response({"ok": True, "users": [
+                {**u, "two_factor": self.two_factor.enabled(u["username"]),
+                 "passkeys": self.passkeys.count(u["username"])} for u in rows]}, headers={"Cache-Control": "no-store"})
+        data = await self._json(request)
+        try:
+            name, note = await self._saas_change_user(str(data.get("action") or ""), str(data.get("username") or ""),
+                                                      data)
+        except UserError as exc:
+            return web.json_response({"ok": False, "error": str(exc)})
+        log.info("Security panel: %s", note)
+        if self.bot is not None:
+            self.bot.audit(f"🔒 Web interface (by the platform's security panel): {note}")
+        return web.json_response({"ok": True, "username": name, "note": note})
+
+    async def _saas_change_user(self, action: str, name: str, data: dict) -> tuple[str, str]:
+        """-> (the account's name afterwards, what happened)"""
+        builtin = name.lower() == OWNER
+        if builtin:
+            name = OWNER
+        else:
+            user = self.users.get(name)
+            if user is None:
+                raise UserError("User not found.")
+            name = user["username"]
+        if action == "password":
+            password = str(data.get("password") or "")
+            if not 10 <= len(password) <= 256:
+                raise UserError("The password needs 10 to 256 characters.")
+            if builtin:
+                await self._set_owner_password(password)
+            else:
+                await asyncio.to_thread(self.users.update, name, password=password)
+            return name, f"new password for {name}"
+        if action in ("disable", "enable"):
+            off = action == "disable"
+            if builtin:
+                self.users.disable_owner(off)
+            else:
+                self.users.update(name, disabled=off)
+            return name, f"{name} " + ("is switched off and signed out" if off else "can sign in again")
+        if action == "2fa":
+            self.two_factor.disable(name)
+            self.passkeys.remove_user(name)
+            return name, f"2FA and passkeys of {name} removed"
+        if action == "signout":
+            self.users.sign_out(name)
+            return name, f"{name} is signed out everywhere"
+        if builtin:
+            raise UserError("The main login can't be renamed and always has the role owner.")
+        if action == "role":
+            self.users.update(name, role=str(data.get("role") or ""))
+            return name, f"{name} now has the role {data.get('role')}"
+        if action == "rename":
+            new = self.users.rename(name, str(data.get("new") or ""))["username"]
+            for move in (self.two_factor.rename, self.passkeys.rename_user, self.themes.rename,
+                         self.ai_chat.rename_user):
+                move(name, new)
+            return new, f"{name} is now called {new}"
+        raise UserError("Unknown action.")
+
     async def saas_owner_login(self, request: web.Request) -> web.Response:
         """Hosted mode: the platform owner's one-time sign-in from the owner panel (saas_mode.check_owner_login).
         Signs in as this panel's owner account and opens the panel."""
@@ -2439,6 +2517,10 @@ class WebInterface:
         if who is None:
             raise web.HTTPNotFound(text="This sign-in link expired or was used – open the panel again from the owner "
                                         "panel.")
+        if self.users.owner_disabled:
+            return self._plain_page("Switched off", "<h2>This panel's main login is switched off</h2><p class=muted>"
+                                                    "It can be switched on again in the platform's security panel.</p>",
+                                    status=403)
         target = self.panel_path + "/"
         # a small page instead of a redirect: the session cookie is SameSite=Strict, and this request came from
         # the owner panel's site – the next one (from here) is same-site, so the panel sees the cookie
@@ -2537,10 +2619,9 @@ autocomplete=new-password></label><button>Save and sign in</button></form>""")
         who = saas_mode.check_owner_login(token, purpose="password", used=self._link_used)
         if who is None:
             return self._plain_page("Link expired", "<h2>This link doesn't work (any more)</h2>", status=404)
-        hashed = await asyncio.to_thread(hash_password, password)
-        update_env(self.env_path, {"WEB_PASSWORD": hashed}, template=ENV_TEMPLATE)
-        self.ws.password = self.password_hash = hashed           # old sessions end (their signature used the old one)
-        self.password = None
+        if self.users.owner_disabled:
+            return self._plain_page("Switched off", "<h2>This login is switched off – ask your host</h2>", status=403)
+        await self._set_owner_password(password)
         target = self.panel_path + "/"
         resp = self._plain_page("Password saved", f'<h2>✅ Password saved</h2><p>Opening your panel … <a href='
                                                   f'"{target}">continue</a></p><meta http-equiv="refresh" '
@@ -2613,7 +2694,8 @@ autocomplete=new-password></label><button>Save and sign in</button></form>""")
 
         if username.lower() == OWNER:
             username = OWNER
-            ok = await asyncio.to_thread(verify_password, password, self.password_hash)
+            ok = await asyncio.to_thread(verify_password, password, self.password_hash) \
+                and not self.users.owner_disabled
         else:
             user = await asyncio.to_thread(self.users.authenticate, username, password)
             ok = user is not None
@@ -2700,7 +2782,7 @@ autocomplete=new-password></label><button>Save and sign in</button></form>""")
             log.warning("Failed passkey login from %s: %s", ip, exc)
             raise ApiError(str(exc), 401) from None
         username = OWNER if user == OWNER else (self.users.get(user) or {}).get("username")
-        if not username or (username != OWNER and self.users.session_key(username) is None):
+        if not username or (self._session_key(username) is None):
             self._login_failed(ip)
             raise ApiError("This account doesn't exist or is switched off.", 401)
         self.passkeys.used(user, cred["id"], count)

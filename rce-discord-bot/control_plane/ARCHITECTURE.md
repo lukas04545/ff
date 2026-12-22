@@ -466,6 +466,7 @@ python3 -m control_plane setup --domain yourdomain.com  # first time: writes /et
                                                         # one-time link http://<server ip>:8099/once/… (30 minutes)
 python3 -m control_plane run                            # systemd service, Restart=always
 python3 -m control_plane login-link                     # any time later: a one-time link to the owner panel
+python3 -m control_plane security-link                  # one-time link to the security panel (every login)
 python3 -m control_plane links                          # where everything is
 python3 -m control_plane owners                         # every owner-panel login
 python3 -m control_plane reset-login <name>             # new password (asked) + new 2FA key for one login
@@ -482,6 +483,17 @@ python3 -m control_plane reset-all-logins               # lock EVERY login; prin
   that person is signed out. `reset-all-logins` (asks you to type RESET, or `--yes`) locks every owner and staff
   login at once – after a leak, say – and prints one one-time link per person (48 h) to choose a new password and
   get a new 2FA key. The running owner panel re-reads passkeys on every request, so these take effect at once.
+* **Security panel** (`security.py`, `/management/security`): every login of the platform – owner panel, customers and
+  the accounts of every server's own panel – with search.
+  * **Only with a one-time link:** `sudo python3 -m control_plane security-link`. An owner login doesn't open it. The
+    link works once, for 15 minutes; the visit lasts 30 minutes, only one at a time, and a new link ends it. The owner
+    panel's IP allowlist applies too.
+  * **What it does:** new password, rename, role, disable / switch on again, sign out everywhere, reset 2FA and
+    passkeys. The last active owner can't be disabled or made staff. Every change is in the audit log (`security.*`).
+  * Disabling a **customer** ends their shop and app login; their servers keep running, and those panels' logins are
+    separate (disable them in the same list).
+  * **Server panels** are read and changed through the server's own bot (`GET`/`POST /saas/users`, the
+    `/saas/manage` token). A server that isn't running is listed with the reason instead of its users.
 * **Settings page:** owner panel → **⚙️ Settings** holds the domain, DeepSeek key, shared bot, Stripe, management
   Discord, owner panel address/IP allowlist, updates and the memory limit.
   * Secrets show only as `set ••••1234`; leave a field empty to keep the value.

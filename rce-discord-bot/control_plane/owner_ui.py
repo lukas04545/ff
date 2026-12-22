@@ -72,6 +72,7 @@ display:inline-block;background:rgba(148,163,255,.12);border:1px solid var(--bor
 padding:.45rem .85rem;font-weight:700;font-size:.86rem;list-style:none}details.inline summary::-webkit-details-marker{display:none}
 details.inline[open]{display:block;margin:.3rem 0}details.inline form{margin-top:.4rem}
 code{background:rgba(6,8,18,.92);border:1px solid var(--border);padding:.1rem .35rem;border-radius:6px;color:#d7defa}
+.wide{max-width:1100px;margin:0 auto}.wide .card{overflow-x:auto}.wide input{max-width:100%}.wide form{margin:.35rem 0 .7rem}
 .bare main{max-width:460px;margin:8vh auto}
 @media (max-width:900px){.app{grid-template-columns:1fr}aside{position:static;height:auto}main{padding:16px}}
 """
@@ -88,7 +89,9 @@ NAV = (
     ("Admin", "amber", (("settings", "⚙️", "Settings", "/settings"), ("owners", "🛡️", "Owners", "/owners"),
                          ("ipbans", "🚫", "IP bans", "/ipbans"))),
 )
-BARE = {"Owner login", "One-time login", "Link used", "Signed in", "Restarting", "Owner invite", "Welcome"}
+BARE = {"Owner login", "One-time login", "Link used", "Signed in", "Restarting", "Owner invite", "Welcome",
+        "Security link", "Security closed"}
+WIDE = {"Security"}                   # no menu: the security panel is separate from the owner login
 ACTIVE = {"Owner": "overview", "System": "system", "Audit": "audit", "Customers": "customers", "Servers": "servers",
           "Domains": "domains", "Suggestions": "suggestions", "Packages": "plans", "Settings": "settings", "Owners": "owners",
           "Playground": "playground"}
@@ -106,6 +109,8 @@ def owner_frame(title: str, body: str, *, prefix: str = "", shop: str = "", staf
                         "servers" if title.startswith("Management AI") else "")
     if title in BARE:
         inner = f"<div class=bare><main>{body}</main></div>"
+    elif title in WIDE:
+        inner = f"<main class=wide>{body}</main>"
     else:
         groups = "".join(
             f"<div class='group {tone}'><div class=lbl>{esc(label)}</div>"

@@ -198,6 +198,13 @@ class DB:
             self.conn.execute("ALTER TABLE owners ADD COLUMN role TEXT NOT NULL DEFAULT 'owner'")
         if "pw_changed_at" not in ocols:   # logins (browser sessions) from before this moment are ended
             self.conn.execute("ALTER TABLE owners ADD COLUMN pw_changed_at INTEGER NOT NULL DEFAULT 0")
+        if "disabled" not in ocols:        # switched off in the security panel (control_plane/security.py)
+            self.conn.execute("ALTER TABLE owners ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0")
+        ccols = {r["name"] for r in self.conn.execute("PRAGMA table_info(customers)")}
+        if "login_disabled" not in ccols:  # the account can't sign in; its servers keep running
+            self.conn.execute("ALTER TABLE customers ADD COLUMN login_disabled INTEGER NOT NULL DEFAULT 0")
+        if "pw_changed_at" not in ccols:   # shop sessions from before this moment are ended
+            self.conn.execute("ALTER TABLE customers ADD COLUMN pw_changed_at INTEGER NOT NULL DEFAULT 0")
         cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(servers)")}
         if "bot_mode" not in cols:     # shared = the platform's bot (fenced to guild_id); custom = own token
             self.conn.execute("ALTER TABLE servers ADD COLUMN bot_mode TEXT NOT NULL DEFAULT 'shared'")

@@ -152,6 +152,16 @@ class PanelChat:
             else:
                 self._store.delete(f"chats:{user}")
 
+    def rename_user(self, old: str, new: str) -> None:
+        """The chats move along – nobody who gets the old name later sees them."""
+        chats = self.chats(old)
+        self.users.pop(old, None)
+        if self._store is not None:
+            with contextlib.suppress(Exception):
+                self._store.delete(f"chats:{old}")
+        self.users[new] = chats
+        self.save(new)
+
     def _chat(self, user: str, chat_id) -> ChatState | None:
         return self.chats(user).get(str(chat_id or ""))
 

@@ -56,7 +56,7 @@ def esc(value) -> str:
 
 def pill(text: str) -> str:
     tone = "ok" if text in OK_STATES else ("bad" if text in ("suspended", "canceled", "crashloop", "unpaid",
-                                                              "over_limit", "deleted", "crashed") else "warn")
+                                                              "over_limit", "deleted", "crashed", "disabled") else "warn")
     return f'<span class="pill {tone}">{esc(text)}</span>'
 
 
@@ -220,7 +220,9 @@ def build_portal(db: DB, box: SecretBox, settings: Settings, changed: Callable[[
         if not sub or not sub.startswith("c"):
             return None
         row = db.one("SELECT * FROM customers WHERE id = ? AND status != 'deleted'", (int(sub[1:]),))
-        return dict(row) if row else None
+        if row is None or (row["pw_changed_at"] or 0) >= sess.issued(request):
+            return None                                  # gone, or signed out from the security panel
+        return dict(row)
 
     def need(request) -> dict:
         c = me(request)
@@ -430,9 +432,11 @@ placeholder="10+ characters"></label><button style="width:100%">{'Continue to pa
         email = str(data.get("email", "")).strip().lower()
         if limiter.hit("login:" + _client_ip(request)) is not None or limiter.hit("login:" + email) is not None:
             raise web.HTTPSeeOther("/login?e=Too+many+attempts,+try+later")
-        row = db.one("SELECT id, password_hash FROM customers WHERE email = ? AND status != 'deleted'", (email,))
+        row = db.one("SELECT id, password_hash, login_disabled FROM customers WHERE email = ? AND status != 'deleted'", (email,))
         if row is None or not verify_password(str(data.get("password", "")), row["password_hash"]):
             raise web.HTTPSeeOther("/login?e=Wrong+login+or+password")
+        if row["login_disabled"]:
+            raise web.HTTPSeeOther("/login?e=This+account+is+switched+off")
         nxt = str(data.get("next", ""))
         resp = web.HTTPSeeOther(nxt if nxt in AFTER_LOGIN else "/dashboard")
         sess.issue(resp, f"c{row['id']}", request)
@@ -1102,7 +1106,8 @@ def build_owner(db: DB, box: SecretBox, settings: Settings, changed: Callable[[]
         if staff:
             path = request.path[len(P):] if P and request.path.startswith(P) else request.path
             if not any(m == request.method and rx.match(path) for m, rx in STAFF_CAN) \
-                    and not path.startswith(("/login", "/once/", "/invite/")):
+                    and path != "/security" \
+                    and not path.startswith(("/login", "/once/", "/invite/", "/security/")):
                 resp = page("Not for staff", f"<div class=card><h1>⛔ Staff accounts can't do that</h1><p>Staff can "
                                              f"add and look after customers. Ask an owner for anything else.</p>"
                                              f"<p><a href={P}/customers>← customers</a></p></div>")
@@ -1123,7 +1128,7 @@ def build_owner(db: DB, box: SecretBox, settings: Settings, changed: Callable[[]
 
     def owner(request) -> str:
         sub = sess.subject(request)
-        row = db.one("SELECT pw_changed_at FROM owners WHERE username = ?", (sub[2:],)) \
+        row = db.one("SELECT pw_changed_at FROM owners WHERE username = ? AND disabled = 0", (sub[2:],)) \
             if sub and sub.startswith("o:") else None
         if row is None or (row["pw_changed_at"] or 0) >= sess.issued(request):
             raise go("/login")                           # gone, or the password changed since this login
@@ -1201,9 +1206,9 @@ password and 2FA key) – or <code>python3 -m control_plane reset-login &lt;name
         except (PasskeyError, ValueError) as exc:
             db.audit("system", "owner.login_failed", detail=f"{ip} (passkey)")
             return pk_error(str(exc), 401)
-        row = db.one("SELECT username FROM owners WHERE lower(username) = ?", (user,))
+        row = db.one("SELECT username FROM owners WHERE lower(username) = ? AND disabled = 0", (user,))
         if row is None:
-            return pk_error("This account doesn't exist any more.", 401)
+            return pk_error("This account doesn't exist any more or is switched off.", 401)
         passkeys.used(user, cred["id"], count)
         db.audit(f"owner:{row['username']}", "owner.login", detail=f"{ip} (passkey: {cred.get('name')})"[:200])
         resp = web.json_response({"ok": True, "next": (P or "") + "/"})
@@ -1266,6 +1271,9 @@ password and 2FA key) – or <code>python3 -m control_plane reset-login &lt;name
                 or matching_step(row["totp_secret"], str(data.get("code", ""))) is None:
             db.audit("system", "owner.login_failed", detail=ip)
             raise go("/login?e=Wrong+login")
+        if row["disabled"]:
+            db.audit("system", "owner.login_failed", detail=f"{ip} ({row['username']} is disabled)")
+            raise go("/login?e=This+login+is+switched+off")
         db.audit(f"owner:{row['username']}", "owner.login", detail=ip)
         resp = go("/")
         sess.issue(resp, f"o:{row['username']}", request, path=P or "/")
@@ -2062,11 +2070,15 @@ its website – their panel → <b>🧪 Playground bot ↗</b> (same login).</p>
         back = f"<a href={P}/once/{esc(request.match_info['token'])}>Back</a></div>"
         target = None
         if not first:                                     # an existing owner: maybe a new password + 2FA key
-            target = db.one("SELECT username FROM owners WHERE username = ?", (username,)) if username else \
-                db.one("SELECT username FROM owners ORDER BY rowid LIMIT 1")
+            target = db.one("SELECT username, disabled FROM owners WHERE username = ?", (username,)) if username else \
+                db.one("SELECT username, disabled FROM owners ORDER BY disabled, rowid LIMIT 1")
             if target is None:
                 return page("Not possible", f"<div class=card><p class=err>There's no login called "
                                             f"{esc(username)}.</p>{back}")
+            if target["disabled"]:
+                return page("Not possible", f"<div class=card><p class=err>{esc(target['username'])} is switched off. "
+                                            f"Switch it on again in the security panel (on the server: <code>python3 "
+                                            f"-m control_plane security-link</code>).</p>{back}")
             if password and (len(password) < 16 or password != str(data.get("password2", ""))):
                 return page("Not possible", "<div class=card><p class=err>The new password needs 16+ characters, "
                                             f"the same twice.</p>{back}")
@@ -2145,9 +2157,9 @@ its website – their panel → <b>🧪 Playground bot ↗</b> (same login).</p>
         rows = "".join(
             f"<tr><td><b>{esc(o['username'])}</b>{' <span class=muted>(you)</span>' if o['username'] == who else ''}"
             f"</td><td>{pill('active' if (o['role'] or 'owner') == 'owner' else 'trial')} "
-            f"{esc(ROLES.get(o['role'] or 'owner', ''))}</td><td>🔐 2FA app · {passkeys.count(o['username'])} "
+            f"{esc(ROLES.get(o['role'] or 'owner', ''))}{' ' + pill('disabled') if o['disabled'] else ''}</td><td>🔐 2FA app · {passkeys.count(o['username'])} "
             f"passkey(s)</td><td>{actions(o['username'])}</td></tr>"
-            for o in db.q("SELECT username, role FROM owners ORDER BY rowid"))
+            for o in db.q("SELECT username, role, disabled FROM owners ORDER BY rowid"))
         pending = "".join(
             f"<tr><td>{esc(v['username'])} <span class=muted>({'password reset' if v.get('reset') else esc(v.get('role', 'owner'))})</span></td><td "
             f"class=muted>by {esc(v.get('by', ''))}, until "
@@ -2162,7 +2174,9 @@ dashboards and make password links; nothing else (no settings, packages, domains
 <p class=muted>🔐 <b>2FA is required for everyone:</b> every password login needs the 6-digit code from their
 authenticator app – the only other way in is a passkey. <b>Set password</b> changes someone's password at once (you
 confirm with your own 2FA code) and signs them out everywhere, the Android app too. <b>Reset link</b> lets them choose a
-new password and get a new 2FA key themselves (e.g. a lost phone) – you never see it.</p></div>
+new password and get a new 2FA key themselves (e.g. a lost phone) – you never see it.</p>
+<p class=muted>🔒 <b>Every login of the platform</b> (also customers and their servers' panels) is in the security panel. It
+opens only with a one-time link from the server: <code>sudo python3 -m control_plane security-link</code></p></div>
 <div class=card><h2>➕ Add a person</h2><p class=muted>You get a one-time link (48 hours). They open it, choose their
 password and add the 2FA key to their authenticator app – you never see their password.</p>
 <form method=post action={P}/owners/invite>{hidden(request)}<input name=username placeholder="Their username"
@@ -2212,7 +2226,8 @@ link – it works once, for 48 hours (shown only now):</p><pre style="white-spac
             return await owners_page(request, "<p class=err>You can't remove yourself.</p>")
         if db.one("SELECT 1 FROM owners WHERE username = ?", (name,)) is None:
             raise go("/owners")
-        if role_of(name) == "owner" and (db.one("SELECT COUNT(*) AS n FROM owners WHERE role = 'owner'")["n"] or 0) <= 1:
+        if role_of(name) == "owner" and db.one("SELECT 1 FROM owners WHERE role = 'owner' AND disabled = 0 AND "
+                                               "username != ?", (name,)) is None:
             return await owners_page(request, "<p class=err>The last owner can't be removed.</p>")
         db.run("DELETE FROM owners WHERE username = ?", (name,))
         passkeys.remove_user(name)
@@ -2621,6 +2636,9 @@ suggested it gets a notice in the channel within a minute.</p><p>{tabs}</p>
                              f"<th>What</th><th>Customer</th><th>Server</th><th>Detail</th></tr>{body}</table>")
 
     from control_plane import app_api
+    from control_plane import security                   # opens only with a one-time link from the server's console
+    security.register(app, db, box, prefix=P, frame=lambda title, body: owner_ui.owner_frame(title, body, prefix=P),
+                      esc=esc, pill=pill, limiter=RateLimiter(20, 900), same_origin=_same_origin, client_ip=_client_ip)
     app_api.register_owner(app, db, box, settings, supervisor, limiter, user_limiter, role_of, _client_ip)
     app.add_routes([web.get("/login", login_page), web.post("/login", login), web.post("/logout", logout),
                     web.get("/passkey.js", passkey_js), web.post("/login/passkey/options", passkey_login_options),

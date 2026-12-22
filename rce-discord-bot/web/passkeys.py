@@ -358,6 +358,12 @@ class PasskeyStore:
             if self._data.pop(username.lower(), None) is not None:
                 self._write()
 
+    def rename_user(self, old: str, new: str) -> None:
+        with self._lock:
+            if old.lower() in self._data:
+                self._data[new.lower()] = self._data.pop(old.lower())
+                self._write()
+
     @staticmethod
     def public(key: dict) -> dict:
         return {"id": key["id"], "name": key.get("name") or "Passkey", "created": key.get("created"),

@@ -106,6 +106,11 @@ class ThemeStore:
     def get(self, username: str) -> str:
         return self._themes.get(username.lower()) or self.default()
 
+    def rename(self, old: str, new: str) -> None:
+        theme = self._themes.pop(old.lower(), None)
+        if theme:
+            self.set(new, theme)
+
     def set(self, username: str, theme: str) -> None:
         if theme not in THEMES:
             raise ValueError(theme)
