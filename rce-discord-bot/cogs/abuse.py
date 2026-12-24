@@ -185,6 +185,14 @@ class AbuseGuard(commands.Cog):
             loops[player.lower()].update(message_id=msg.id, channel_id=msg.channel.id)
             self._save_loops(loops)
 
+    def now_allowed(self, player: str) -> None:
+        """Just put on the allowed list: what's still running or waiting for this player ends."""
+        key = player_key(player)
+        for name in [d["player"] for d in self._saved_loops().values() if player_key(d["player"]) == key]:
+            self.stop_loop(name, "now on the allowed list")
+        for waiting in [k for k in self._await_respawn if player_key(k) == key]:
+            self._await_respawn.pop(waiting, None)
+
     def loop_by_message(self, message_id: int) -> str | None:
         return next((k for k, d in self._saved_loops().items() if d.get("message_id") == message_id), None)
 

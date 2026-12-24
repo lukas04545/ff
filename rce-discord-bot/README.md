@@ -2007,6 +2007,11 @@ A running loop goes on after a bot restart.
   name through `/link`, so owners/co-owners should link their player.
 - `ABUSE_EXEMPT_PLAYERS` – in-game names, comma-separated (works without linking – put the owner's gamertag
   here to be safe).
+- **Through the management AI:** "put BANGER-_-DRAGON on the abuse exclusion list", "take Bob off it", "who is on
+  it?", "why was Bob punished?". Every admin can ask who is on it; changing it takes a bot owner, the Discord server's
+  owner or an owner of the control panel (in the panel's AI chat), each time after a ✅. The AI also refuses other
+  admins' changes to the abuse protection's settings, so nobody can take themselves out of it. The list is the same as
+  in the settings and applies at once; a running loop for that player stops.
 
 The protection **only runs once at least one of the two is set**, so the owner can't be hit by accident.
 Every rockets/C4 spawn it sees is in the **admin log**, also when nothing happens – e.g. *"allowed (Discord role
