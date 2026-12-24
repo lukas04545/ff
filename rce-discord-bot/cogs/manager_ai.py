@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING
 import discord
 from discord.ext import commands
 
+from config import ConfigError, player_key
 from rce import items as itemlist
 from rce import kits as kitparse
 from rce.rcon_client import RconError
@@ -100,6 +101,10 @@ How to work:
   discord_ban (also by user ID), discord_unban, discord_timeout; "never answer X again" = ai_ignore_user (the chat,
   ticket and management AIs skip them; ai_unignore_user undoes it). Each waits for the admin's ✅. Server admins,
   the owners and the bot itself can't be targeted. A game ban is something else: banid on the game server.
+- Admin abuse protection, "exclusion list" / "exempt" / "allowed names" (players who may spawn rockets/C4 without being
+  punished): abuse_exclusions shows it or checks one player, abuse_exclusions_add / abuse_exclusions_remove change it
+  (only offered to owners). Use these, not the admin website's settings. If a player is punished although they are
+  allowed, check them with abuse_exclusions – it says why.
 - "On all servers": you only manage this server. Do it here; in the HQ Discord the platform owner writes
   "#all …" (or "… on all servers") in #hq-ai and HQ sends the request to every server.
 - Discord setup: list_discord_structure shows categories, channels and roles; create_role makes a role (never
@@ -379,6 +384,21 @@ MOD_TOOLS = [
         ["member"]),
     _fn("ai_ignored_users", "Who the AIs ignore."),
 ]
+# The admin abuse protection's exclusion list ("Allowed in-game names"). Everybody here may look at it; only owners
+# change it – otherwise an admin could take themselves out of the protection against admins
+ABUSE_LIST_TOOL = _fn("abuse_exclusions", "The exclusion list of the admin abuse protection (who may spawn rockets/C4 "
+                                          "without being punished): in-game names, allowed Discord roles, on/off. "
+                                          "With a player: whether they are excluded and why (not).",
+                      {"player": {"type": "string", "description": "Optional: check this in-game name"}})
+ABUSE_EDIT_TOOLS = [
+    _fn("abuse_exclusions_add", "Puts players on the abuse protection's exclusion list: they may spawn raid items and "
+                                "are never punished; a running punishment loop for them stops.",
+        {"players": {"type": "array", "items": {"type": "string"}, "description": "Exact in-game names"},
+         "why": {"type": "string", "description": "Short reason"}}, ["players"]),
+    _fn("abuse_exclusions_remove", "Takes players off the abuse protection's exclusion list.",
+        {"players": {"type": "array", "items": {"type": "string"}, "description": "In-game names"},
+         "why": {"type": "string", "description": "Short reason"}}, ["players"]),
+]
 MAX_DISCORD_CREATES = 25                     # per request
 CONSOLE_TOOL = _fn("run_console_command", "Runs a Rust console command on the server. Admin must confirm.",
                    {"command": {"type": "string"}, "why": {"type": "string", "description": "Short reason"}},
@@ -406,7 +426,7 @@ WEB_TOOLS = [
 ]
 CONFIRM_TOOLS = {"reset_autokit_claims", "delete_custom_kit", "give_kit_to_everyone", "run_console_command",
                  "give_role", "remove_role", "discord_kick", "discord_ban", "discord_unban", "discord_timeout",
-                 "ai_ignore_user",
+                 "ai_ignore_user", "abuse_exclusions_add", "abuse_exclusions_remove",
                  "run_console_loop"}
 
 
@@ -723,6 +743,78 @@ class ManagerAI(commands.Cog):
         self._audit(who, done.replace("🏷️ ", ""))
         return {"ok": True, "did": done, "member": f"<@{member.id}>", "role": role.name}
 
+    async def _abuse_tool(self, name: str, args: dict, message, who: str) -> dict:
+        """The abuse protection's exclusion list: look (every admin), add / remove (owners, after a ✅)."""
+        from support import abuse_list
+        guard = self.bot.get_cog("AbuseGuard")
+        cfg = self.bot.config
+        if guard is None:
+            return {"ok": False, "error": "The abuse protection isn't running."}
+        if name == "abuse_exclusions":
+            status = guard.status()
+            out = {"ok": True, "protection_on": bool(cfg.abuse_protection), "active": guard.active,
+                   "players": abuse_list.names(self.bot),
+                   "allowed_discord_roles": [{"role": r["name"], "linked_players": r["linked_players"]}
+                                             for r in status["roles"]]}
+            if cfg.abuse_protection and not guard.active:
+                out["note"] = "Nobody is excluded yet – the protection only starts with at least one name or role."
+            player = str(args.get("player") or "").strip()[:64]
+            if player:
+                allowed, why_not = await guard._check(player)
+                out["checked"] = {"player": player, "excluded": bool(allowed), "why": allowed or why_not}
+            return out
+
+        author = getattr(message, "author", None)
+        if author is None or not self.abuse_master(author, getattr(message, "guild", None)):
+            return {"ok": False, "error": "Only the bot owner, the Discord server's owner or an owner of the control "
+                                          "panel can change the exclusion list."}
+        if (why_locked := abuse_list.locked()) is not None:
+            return {"ok": False, "error": why_locked}
+        players, problems = abuse_list.clean(args.get("players"))
+        add = name == "abuse_exclusions_add"
+        have = {player_key(n) for n in abuse_list.names(self.bot)}
+        todo = [p for p in players if (player_key(p) in have) != add]
+        same = [p for p in players if p not in todo]
+        extra = ({"problems": problems} if problems else {}) | (
+            {"already" if add else "not_on_the_list": same} if same else {})
+        if not todo:
+            return {"ok": bool(same) and add, **({} if same and add else {"error": "Nothing to change."}), **extra}
+        shown = ", ".join(f"**{safe_md(p)}**" for p in todo)
+        why = str(args.get("why") or "").strip()[:200]
+        last = not add and len(todo) == len(have) and not cfg.abuse_exempt_role_ids
+        question = (f"Put {shown} on the abuse protection's exclusion list? They can then spawn rockets and C4 without "
+                    "being punished" if add else f"Take {shown} off the abuse protection's exclusion list")
+        if last:
+            question += ". ⚠️ The list is then empty and no Discord role is allowed: the protection stops"
+        if not await self.confirm(message, question + (f" ({safe_md(why)})" if why else "") + ("." if add else "?")):
+            return {"ok": False, "error": "Not confirmed by the admin."}
+        keys = {player_key(p) for p in todo}
+        current = abuse_list.names(self.bot)                  # again: it may have changed while waiting for the ✅
+        rest = [n for n in current if player_key(n) not in keys]
+        try:
+            await abuse_list.save(self.bot, rest + todo if add else rest)
+        except (OSError, ConfigError) as exc:
+            return {"ok": False, "error": f"Couldn't save the list: {exc}"}
+        if add:
+            for p in todo:
+                guard.now_allowed(p)
+        done = f"🛡️ {', '.join(todo)} {'on' if add else 'off'} the abuse exclusion list"
+        self._audit(who, f"abuse protection: {', '.join(safe_md(p) for p in todo)} "
+                         f"{'put on' if add else 'taken off'} the exclusion list" + (f" ({safe_md(why)})" if why else ""))
+        out = {"ok": True, "did": done[:200], "players_now": abuse_list.names(self.bot), **extra}
+        if add:
+            unseen = [p for p in todo if not any(player_key(n) == player_key(p)
+                                                 for n in self.bot.db.search_names(p, 5))]
+            if unseen:
+                out["note"] = f"Never seen on this server: {', '.join(unseen)} – check the spelling."
+        else:
+            still = [p for p in todo if await guard.exempt(p)]
+            if still:
+                out["note"] = f"Still allowed through a Discord role: {', '.join(still)}."
+        if not guard.active:
+            out["warning"] = "The abuse protection isn't active now (switched off, or nobody is excluded)."
+        return out
+
     async def _mod_tool(self, name: str, args: dict, message, who: str) -> dict:
         """Kick / ban / unban / timeout on Discord and the AIs' ignore list – role masters only, each after a ✅."""
         import datetime
@@ -981,7 +1073,13 @@ class ManagerAI(commands.Cog):
         return (TOOLS + DISCORD_TOOLS + ([CONSOLE_TOOL, *LOOP_TOOLS] if getattr(self.bot.config, "manager_ai_console", True) else [])
                 + (WEB_TOOLS if self._web() is not None else [])
                 + (ROLE_TOOLS + MOD_TOOLS if user is not None and self.role_master(user) else [])
+                + [ABUSE_LIST_TOOL] + (ABUSE_EDIT_TOOLS if user is not None and self.abuse_master(user) else [])
                 + (FILE_TOOLS if getattr(user, "files", None) else []))
+
+    def abuse_master(self, user, guild=None) -> bool:
+        """May change who the abuse protection leaves alone: the role masters and the control panel's owners (they
+        can change it in the settings anyway) – not every admin."""
+        return isinstance(user, _PanelUser) or self.role_master(user, guild)
 
     def role_master(self, user, guild=None) -> bool:
         """May give/take roles (and kick/ban, the ignore list) through the AI: the bot owner, the owner of the Discord
@@ -1697,6 +1795,9 @@ class ManagerAI(commands.Cog):
         if name in {t["function"]["name"] for t in MOD_TOOLS}:
             return await self._mod_tool(name, args, message, who)
 
+        if name in ("abuse_exclusions", "abuse_exclusions_add", "abuse_exclusions_remove"):
+            return await self._abuse_tool(name, args, message, who)
+
         if name == "find_member":
             guild = message.guild
             q = str(args.get("name") or "").strip().lstrip("@").lower()
@@ -1838,6 +1939,11 @@ class ManagerAI(commands.Cog):
                 return {"ok": False, "error": why_not}
             if method not in ("GET", "HEAD") and "ping_everyone" in json.dumps(body or {}):
                 return {"ok": False, "error": "Only an admin can switch @everyone pings on or off (plugin settings)."}
+            values = body.get("values") if isinstance(body, dict) else None
+            if method not in ("GET", "HEAD") and isinstance(values, dict) \
+                    and any(str(k).startswith("ABUSE_") for k in values) \
+                    and not self.abuse_master(message.author, getattr(message, "guild", None)):
+                return {"ok": False, "error": "Only an owner can change the admin abuse protection's settings."}
             if method not in ("GET", "HEAD"):
                 shown = json.dumps(body, ensure_ascii=False)[:700] if body is not None else ""
                 why = str(args.get("why") or "")[:200]
