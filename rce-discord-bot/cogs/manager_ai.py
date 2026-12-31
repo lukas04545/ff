@@ -137,6 +137,11 @@ WEB_ON = """
   tickets, reports, giveaways, plugins, settings, store, status …). Prefer the dedicated tools when they fit. For
   settings: GET /api/settings first, then PUT /api/settings with {"values": {"KEY": "value"}} – only the keys to
   change. Secrets, logins and access settings are off-limits.
+- PLUGINS (raffles, casino, streamers, skip night …): GET /api/plugins?brief=1 lists them with their id, GET
+  /api/plugins?pid=<id> shows one with all its settings, then PUT /api/plugins/<id>/settings with
+  {"values": {"key": value}} – only the keys to change. "channel" and "role" settings take the Discord ID: GET
+  /api/settings/discord-options lists the channels and roles with their IDs. Example "put the raffles in
+  #giveaways": plugin raffles, setting "channel".
 - RCON (the game server connection): "stop using / disconnect RCON" = PUT /api/settings with
   {"values": {"RCON_ENABLED": "false"}} (the details stay saved); "reconnect / use RCON again" = "true". That's
   allowed (the admin confirms). Switching to a saved game server: GET /api/settings/rcon-servers, then
@@ -1219,7 +1224,10 @@ class ManagerAI(commands.Cog):
                     done.append(result["did"])
                 messages.append({"role": "tool", "tool_call_id": call.get("id", ""),
                                  "content": json.dumps(result, ensure_ascii=False, default=str, separators=(",", ":"))[:16000]})
-        return (await self.ai.chat(messages, json_mode=False, max_tokens=1500))["content"]
+        return await self.ai.final_answer(messages, json_mode=False, max_tokens=1500, fallback=(
+            "⚠️ I ran out of steps before I could finish this"
+            + (f". Done so far: {', '.join(done)}" if done else "")
+            + ". Ask again, one thing at a time."))
 
     async def _ask(self, messages: list[dict], tools: list[dict]) -> dict:
         """One AI answer. Cut off (finish_reason=length – e.g. too many tool calls at once): asked once more with

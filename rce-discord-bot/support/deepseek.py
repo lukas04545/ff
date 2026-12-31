@@ -69,6 +69,18 @@ def parse_text_tool_calls(content: str) -> tuple[str, list[dict]]:
     return re.sub(rf"{_END}?(?:function_calls|calls)\s*>|{_TAG}(?:function_calls|calls)\s*>", "", text).strip(), calls
 
 
+_DSML = re.compile(r"</?[\s|｜]*DSML[\s|｜]")
+FINAL_ANSWER = ("You have used all your tool steps for this request. Don't call any more tools. Answer now: say what is "
+                "done, what is not done yet, and what is missing. Keep the answer format from your instructions.")
+
+
+def strip_tool_text(content: str) -> str:
+    """The answer without any tool-call text – also when that was cut off in the middle."""
+    text = parse_text_tool_calls(content)[0]
+    m = _DSML.search(text)
+    return (text[:m.start()] if m else text).strip() if text != content or m else content
+
+
 class DeepSeekClient:
     def __init__(self, api_key: str, *, model: str, base_url: str, timeout: float = 60.0) -> None:
         self.api_key = api_key
@@ -140,9 +152,22 @@ class DeepSeekClient:
             # the model sometimes writes its tool calls into the text ("<｜DSML｜function_calls>…") instead of
             # sending them – read them from there so they run (and never show up as an answer)
             content, calls = parse_text_tool_calls(content)
+        if _DSML.search(content):                      # nobody runs these (no tools offered, or cut off): never show them
+            log.warning("DeepSeek wrote tool calls as text – removed from the answer")
+            content = strip_tool_text(content)
         if not content.strip() and not calls:
             raise DeepSeekError(f"Empty response (finish_reason={finish}).")
         return {"content": content, "tool_calls": calls, "finish_reason": finish}
+
+    async def final_answer(self, messages: list[dict], *, fallback: str = "", **kw) -> str:
+        """The answer after the last tool round: without tools, and told so (otherwise the model keeps writing tool
+        calls as text). `fallback` is used if there is still no readable text; without one that's a DeepSeekError."""
+        try:
+            return (await self.chat([*messages, {"role": "user", "content": FINAL_ANSWER}], **kw))["content"]
+        except DeepSeekError as exc:
+            if fallback and "Empty response" in str(exc):
+                return fallback
+            raise
 
     async def chat_json(self, messages: list[dict], *, max_tokens: int = 1200, temperature: float = 0.4) -> str:
         """Sends the chat and returns the reply text (a JSON string)."""
