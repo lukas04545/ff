@@ -1348,6 +1348,8 @@ class WebInterface:
                                                              "(secrets and access settings are off-limits).",
                         "not_allowed": dropped}
             body = {"values": values}
+        if method == "GET" and path.split("?")[0] == "/api/plugins" and not re.search(r"[?&](pid|brief)=.", path):
+            path = "/api/plugins?brief=1"             # the full list is far too long for the AI
         token = self._sign(AI_USER, int(time.time()) + 120, secrets.token_hex(8))
         if method == "PUT" and path.split("?")[0] == "/api/settings":
             self._sudo[token] = time.time() + 60            # already confirmed by the admin in Discord
@@ -1863,8 +1865,17 @@ class WebInterface:
             raise ApiError(str(exc)) from None
 
     async def plugins_list(self, request: web.Request) -> web.Response:
+        """All plugins. ?brief=1 = only id, name, on/off; ?pid=<id> = one plugin with all its settings"""
         manager = self._plugins()
         manager.discover()          # picks up files added by hand
+        if pid := request.query.get("pid"):
+            if pid not in manager.infos:
+                raise ApiError("Unknown plugin – ?brief=1 lists the ids.", 404)
+            return web.json_response({"plugin": manager.describe(pid)})
+        if request.query.get("brief"):
+            return web.json_response({"plugins": [
+                {"id": p["id"], "name": p["name"], "enabled": p["enabled"], "about": p["description"][:100]}
+                for p in manager.describe_all()]})
         return web.json_response({"plugins": manager.describe_all(),
                                   "kits": [k["name"] for k in self.bot.db.custom_kits()],
                                   "intents": {"members": self.bot.intents.members,

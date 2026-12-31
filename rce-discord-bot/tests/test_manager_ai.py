@@ -276,12 +276,23 @@ def test_admin_website_end_to_end(bot, tmp_path, monkeypatch):  # noqa: F811
         (tmp / ".env").write_text("DISCORD_TOKEN=x\nSERVER_DISPLAY_NAME=Old\n")
         web_ui = WebInterface(bot, env_path=tmp / ".env", secret_path=tmp / "web_secret.key")
         web_ui.ws = replace(web_ui.ws, host="127.0.0.1", port=port)
+        from plugin_manager import PluginManager
+        bot.plugins = PluginManager(bot)
         runner = aioweb.AppRunner(web_ui.app)
         await runner.setup()
         await aioweb.TCPSite(runner, "127.0.0.1", port).start()
         try:
             r = await web_ui.ai_request("GET", "/api/me")
             assert r["ok"] and r["result"]["user"] == "Management AI" and r["result"]["role"] == "owner"
+            r = await web_ui.ai_request("GET", "/api/plugins")             # the full list would be cut off
+            assert r["ok"] and "raffles" in {p["id"] for p in r["result"]["plugins"]}
+            r = await web_ui.ai_request("GET", "/api/plugins?pid=raffles&only=1")
+            assert "channel" in {x["key"] for x in r["result"]["plugin"]["settings"]}
+            r = await web_ui.ai_request("PUT", "/api/plugins/raffles/settings", {"values": {"channel": "4242"}})
+            assert r["ok"], r
+            r = await web_ui.ai_request("GET", "/api/plugins?pid=raffles")
+            assert next(x["value"] for x in r["result"]["plugin"]["settings"] if x["key"] == "channel") == 4242
+            assert (await web_ui.ai_request("GET", "/api/plugins?pid=nope"))["status"] == 404
             r = await web_ui.ai_request("GET", "/api/emote-binds")
             assert r["ok"] and r["result"]["binds"] == 0
             r = await web_ui.ai_request("PUT", "/api/emote-binds", {"emote": "thanks", "kit": "Starter"})

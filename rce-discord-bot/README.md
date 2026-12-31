@@ -1221,6 +1221,8 @@ and it does it with tools:
   servers, gift cards and plugin code; settings it changes never include secrets (tokens, passwords, keys) or access
   settings (web host/port/password, admin roles, its own permissions). Secret-looking values are hidden from it in
   everything it reads. Its changes appear in the admin log as *"Web interface (Management AI)"*.
+- **Plugin settings:** e.g. "put the daily raffles in #giveaways". If a request needs too many steps, it says so in
+  plain words instead of stopping with half-finished tool calls.
 **🧠 In the control panel too:** *Admin → 🧠 Management AI* is a chat window for the panel's **owners** (panel
 admins don't get it – the AI works with the panel's owner rights). Same tools and limits as on Discord: write what you
 want, its actions show up under the answer, and anything risky shows a card with **✅ Do it / ✖️ Cancel** that cancels

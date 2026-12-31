@@ -439,7 +439,8 @@ class TicketOrders(commands.Cog):
                     result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
                 messages.append({"role": "tool", "tool_call_id": call.get("id", ""),
                                  "content": json.dumps(result, ensure_ascii=False, default=str)[:12000]})
-        return (await self.ai.chat(messages, json_mode=False, max_tokens=1000))["content"]
+        return await self.ai.final_answer(messages, json_mode=False, max_tokens=1000, fallback=(
+            "⚠️ I ran out of steps before I could finish this. Ask again, one thing at a time."))
 
     async def confirm(self, message: discord.Message, text: str) -> bool:
         view = ConfirmView(message.author.id)

@@ -1053,7 +1053,7 @@ class Tickets(commands.Cog):
                 messages.append({"role": "tool", "tool_call_id": call.get("id", ""),
                                  "content": json.dumps(result, ensure_ascii=False)})
         # Too many tool rounds – final answer without tools
-        return (await self.ai.chat(messages, json_mode=False))["content"]
+        return await self.ai.final_answer(messages, json_mode=False)
 
     def _search_tool(self, args: dict) -> dict:
         """search_knowledge_base: read-only, the same for real tickets and the dry run."""
